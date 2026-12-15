@@ -146,6 +146,28 @@ What differs from herdr:
 - Rex has no sidebar badges. The pane label stays yours.
 - There is no plugin. To start the daemon at login, use `kelpie service install`.
 
+## BB
+
+kelpie can deliver updates to BB threads through the `bb` CLI. The BB host is off by default. To turn it on, set this in your [config file](configuration.md) and restart the daemon:
+
+```yaml
+hosts:
+  bb:
+    enabled: true
+    bin: ""      # default: $BB_CLI, else bb
+    poll: 15s
+```
+
+Each thread is a workspace. `kelpie status` lists it as `bb:` and the thread ID, such as `bb:thr_abc123`. Run `kelpie watch` inside a BB thread and `$BB_THREAD_ID` directs the updates to that thread. Outside BB, pass `--workspace bb:<thread-id>`. A watch ends when its thread is archived, deleted, or no longer listed by BB. While the CLI is unavailable, the watches stay in place.
+
+kelpie sends updates through `bb thread tell --mode queue --message-file -`. The message goes through stdin, not a shell. BB queues the update without interrupting a running turn.
+
+What differs from herdr:
+
+- BB has no notifications that kelpie can send. kelpie shows them through another enabled host, or not at all.
+- BB has no sidebar badges that kelpie can set.
+- There is no plugin. To start the daemon at login, use `kelpie service install`.
+
 ## External hosts
 
 Like [providers](configuration.md#providers), a host integration can live in its own binary and language, talking to kelpie only over argv, stdin and stdout. Register it under `hosts:` in your [config file](configuration.md); kelpie runs only what the file names and never searches `PATH` for host binaries.

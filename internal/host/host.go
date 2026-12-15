@@ -11,7 +11,7 @@ import (
 )
 
 type Workspace struct {
-	Host   string   // herdr | orca | hc | rex | external host name
+	Host   string   // herdr | orca | hc | rex | bb | external host name
 	ID     string   // unique across hosts, see HostOf
 	Repos  []string // owner/name of every GitHub remote, so fork PRs match too
 	Branch string
@@ -24,7 +24,7 @@ type Workspace struct {
 
 var (
 	regMu    sync.RWMutex
-	prefixed = []string{"orca", "hc", "rex"}
+	prefixed = []string{"orca", "hc", "rex", "bb"}
 
 	// agentHosts set Workspace.Agent. Anywhere else, like hc, whose terminals say
 	// nothing about what runs in them, a false Agent is not known rather than a
@@ -32,11 +32,11 @@ var (
 	// left out until it reports agents, so it keeps ambiguity instead. Rex knows
 	// an agent only by the program status it reports, so an agent that reports
 	// none looks like a shell there.
-	agentHosts = []string{"herdr", "orca", "rex"}
+	agentHosts = []string{"herdr", "orca", "rex", "bb"}
 )
 
 // Register records a prefixed host name and whether it reports Workspace.Agent.
-// Built-in hosts (herdr, orca, hc, rex) are pre-registered; external hosts call this
+// Built-in hosts (herdr, orca, hc, rex, bb) are pre-registered; external hosts call this
 // from config so HostOf and ReportsAgent recognize their workspace IDs.
 func Register(name string, reportsAgent bool) {
 	if name == "" || name == "herdr" {

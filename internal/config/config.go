@@ -68,6 +68,7 @@ type Hosts struct {
 	Orca  Orca  `yaml:"orca"`
 	HC    HC    `yaml:"hc"`
 	Rex   Rex   `yaml:"rex"`
+	BB    BB    `yaml:"bb"`
 	// External registers out-of-tree host binaries under hosts:<name>.
 	External map[string]ExternalHost `yaml:",inline"`
 }

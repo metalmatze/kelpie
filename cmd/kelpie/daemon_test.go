@@ -585,3 +585,24 @@ func TestResyncPaneFallbackSkipsWatchedSibling(t *testing.T) {
 		t.Errorf("sole watch is on %v; want the worktree", got)
 	}
 }
+
+func TestInitBBHost(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		cfg := &config.Config{}
+		cfg.Hosts.Herdr.Enabled = true
+		cfg.Hosts.BB = config.BB{Enabled: enabled, Bin: "/opt/bin/bb", Poll: config.Duration{Duration: 5 * time.Second}}
+		d := &daemon{binder: bind.New(state.NewMemory(), false)}
+		if err := d.initHosts(cfg, false); err != nil {
+			t.Fatal(err)
+		}
+		if !enabled {
+			if len(d.hosts) != 1 {
+				t.Fatalf("disabled bb host = %+v", d.hosts)
+			}
+			continue
+		}
+		if len(d.hosts) != 2 || d.hosts[1].Name() != "bb" || !d.binder.Unlisted("bb:thr_a") {
+			t.Fatalf("enabled bb host = %+v", d.hosts)
+		}
+	}
+}

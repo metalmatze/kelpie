@@ -75,7 +75,7 @@ func TestExternalHostValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, err string
 	}{
-		{"typo in built-in host", "hosts: {ocra: {enabled: true}}", "hosts.ocra: command is required (built-in hosts are herdr, orca, hc, rex)"},
+		{"typo in built-in host", "hosts: {ocra: {enabled: true}}", "hosts.ocra: command is required (built-in hosts are herdr, orca, hc, rex, bb)"},
 		{"unknown field", "hosts: {custom: {command: [x], pol: 5s}}", "field pol not found in type config.ExternalHost"},
 		{"colon in name", `hosts: {"bad:name": {command: [x]}}`, "host name must match"},
 		{"uppercase name", `hosts: {Custom: {command: [x]}}`, "host name must match"},
@@ -166,5 +166,25 @@ func TestLoadExternalHostsSkipsProviders(t *testing.T) {
 	}
 	if _, err := os.Stat(provMarker); err == nil {
 		t.Fatal("LoadExternalHosts ran provider describe")
+	}
+}
+
+func TestBBHostConfig(t *testing.T) {
+	c, err := Parse(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Hosts.BB.Enabled || c.Hosts.BB.Bin != "" || c.Hosts.BB.Poll.Duration != 15*time.Second {
+		t.Fatalf("default bb host = %+v", c.Hosts.BB)
+	}
+	c, err = Parse(t.Context(), []byte("hosts:\n  bb:\n    enabled: true\n    bin: /opt/bin/bb\n    poll: 5s\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Hosts.BB.Enabled || c.Hosts.BB.Bin != "/opt/bin/bb" || c.Hosts.BB.Poll.Duration != 5*time.Second {
+		t.Fatalf("configured bb host = %+v", c.Hosts.BB)
+	}
+	if len(c.ExternalHosts) != 0 || len(c.Skipped) != 0 || len(c.Warnings) != 0 {
+		t.Fatalf("external hosts = %+v, skipped = %v, warnings = %v", c.ExternalHosts, c.Skipped, c.Warnings)
 	}
 }

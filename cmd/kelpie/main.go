@@ -20,6 +20,7 @@ import (
 	"github.com/metalmatze/kelpie/internal/core"
 	"github.com/metalmatze/kelpie/internal/diff"
 	"github.com/metalmatze/kelpie/internal/host"
+	"github.com/metalmatze/kelpie/internal/host/bb"
 	"github.com/metalmatze/kelpie/internal/host/external"
 	"github.com/metalmatze/kelpie/internal/host/hc"
 	"github.com/metalmatze/kelpie/internal/host/herdr"
@@ -72,12 +73,13 @@ func main() {
 
 // callers detect the workspace a command runs in, one per host, keyed by
 // the TERM_PROGRAM the host sets. hc sets none of its own (it passes on the
-// terminal it impersonates, like ghostty) and comes first: when herdr or Orca
+// terminal it impersonates, like ghostty): when herdr or Orca
 // runs inside an hc terminal, their TERM_PROGRAM picks them over it.
 var callers = []struct {
 	term   string
 	detect func() (string, bool)
 }{
+	{"bb", bb.Caller},
 	{"", hc.Caller},
 	{"orca", orca.Caller},
 	{"herdr", herdr.Caller},
@@ -93,7 +95,7 @@ var callers = []struct {
 // loadExt supplies configured external hosts on demand. Built-in hosts are
 // checked first so commands that otherwise do not need the config (such as
 // kelpie remind and kelpie unwatch <subject>) still work inside herdr, Orca,
-// hc or Rex when the config file is broken.
+// hc, Rex or BB when the config file is broken.
 func callerWorkspace(ctx context.Context, flag string, loadExt func() ([]config.DescribedHost, error)) (string, error) {
 	if flag != "" {
 		return flag, nil
@@ -145,9 +147,9 @@ func callerWorkspace(ctx context.Context, flag string, loadExt func() ([]config.
 		for i, eh := range extHosts {
 			names[i] = eh.Name
 		}
-		return "", fmt.Errorf("not inside a herdr pane, an Orca terminal or chat, an hc terminal, a Rex pane, or a configured external host (%s); pass --workspace <id as kelpie status lists it>", strings.Join(names, ", "))
+		return "", fmt.Errorf("not inside a herdr pane, an Orca terminal or chat, an hc terminal, a Rex pane, a BB thread, or a configured external host (%s); pass --workspace <id as kelpie status lists it>", strings.Join(names, ", "))
 	}
-	return "", errors.New("not inside a herdr pane, an Orca terminal or chat, an hc terminal, or a Rex pane; pass --workspace <id as kelpie status lists it>")
+	return "", errors.New("not inside a herdr pane, an Orca terminal or chat, an hc terminal, a Rex pane, or a BB thread; pass --workspace <id as kelpie status lists it>")
 }
 
 func fixedExternalHosts(hosts []config.DescribedHost) func() ([]config.DescribedHost, error) {

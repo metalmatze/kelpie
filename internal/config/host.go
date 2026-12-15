@@ -12,6 +12,12 @@ import (
 	"github.com/metalmatze/kelpie/internal/host/external"
 )
 
+type BB struct {
+	Enabled bool     `yaml:"enabled"`
+	Bin     string   `yaml:"bin"`
+	Poll    Duration `yaml:"poll"`
+}
+
 // ExternalHost is a host binary registered under hosts:. Like a provider,
 // kelpie runs only what the file names and never searches PATH for host
 // binaries.
@@ -52,7 +58,7 @@ func validateExternalHosts(hosts map[string]ExternalHost) error {
 			return fmt.Errorf("hosts.%s: host name must not match %s (reserved for herdr pane IDs)", name, herdrSpacePattern)
 		}
 		if len(h.Command) == 0 {
-			return fmt.Errorf("hosts.%s: command is required (built-in hosts are herdr, orca, hc, rex)", name)
+			return fmt.Errorf("hosts.%s: command is required (built-in hosts are herdr, orca, hc, rex, bb)", name)
 		}
 		if h.Poll.Duration < 0 {
 			return fmt.Errorf("hosts.%s: poll must not be negative", name)

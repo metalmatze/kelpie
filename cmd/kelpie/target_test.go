@@ -169,6 +169,7 @@ func TestLinearVerifyWithoutKey(t *testing.T) {
 }
 
 func TestCallerWorkspaceExternalHost(t *testing.T) {
+	t.Setenv("BB_THREAD_ID", "")
 	t.Setenv("HERDR_PANE_ID", "")
 	t.Setenv("HC_TERMINAL_ID", "")
 	t.Setenv("ORCA_WORKTREE_ID", "")
@@ -216,6 +217,7 @@ func TestCallerWorkspaceExternalHost(t *testing.T) {
 // Commands that do not otherwise read config (kelpie remind, kelpie unwatch
 // <subject>) must keep working in built-in hosts when the config file is broken.
 func TestCallerWorkspaceBrokenConfig(t *testing.T) {
+	t.Setenv("BB_THREAD_ID", "")
 	t.Setenv("HERDR_PANE_ID", "")
 	t.Setenv("HC_TERMINAL_ID", "")
 	t.Setenv("ORCA_WORKTREE_ID", "")
@@ -261,5 +263,24 @@ func TestCallerWorkspaceBrokenConfig(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "")
 	if _, err := callerWorkspace(t.Context(), "", loadExternalHosts(t.Context(), g)); err == nil || !strings.Contains(err.Error(), broken) {
 		t.Fatalf("outside built-in hosts with broken config: got %v", err)
+	}
+}
+
+func TestCallerWorkspaceBB(t *testing.T) {
+	t.Setenv("BB_THREAD_ID", "thr_abc123")
+	t.Setenv("HERDR_PANE_ID", "w1:p2")
+	t.Setenv("HC_TERMINAL_ID", "")
+	t.Setenv("ORCA_WORKTREE_ID", "")
+	t.Setenv("ORCA_AGENT_SESSION_ID", "")
+	for _, term := range []string{"", "bb", "ghostty"} {
+		t.Setenv("TERM_PROGRAM", term)
+		got, err := callerWorkspace(t.Context(), "", nil)
+		if err != nil || got != "bb:thr_abc123" {
+			t.Fatalf("TERM_PROGRAM=%q: got %q, %v", term, got, err)
+		}
+	}
+	got, err := callerWorkspace(t.Context(), "bb:thr_manual", nil)
+	if err != nil || got != "bb:thr_manual" {
+		t.Fatalf("explicit workspace = %q, %v", got, err)
 	}
 }

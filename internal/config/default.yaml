@@ -17,6 +17,10 @@ hosts:
     enabled: false
     socket: ""          # default: $REX_SERVER if it is unix://, else Rex's default socket
     poll: 15s           # reconnects this often while Rex is unreachable
+  bb:
+    enabled: false
+    bin: ""
+    poll: 15s
 
 delivery:
   debounce: 30s

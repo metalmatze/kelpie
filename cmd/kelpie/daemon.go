@@ -19,6 +19,7 @@ import (
 	"github.com/metalmatze/kelpie/internal/core"
 	"github.com/metalmatze/kelpie/internal/diff"
 	"github.com/metalmatze/kelpie/internal/host"
+	"github.com/metalmatze/kelpie/internal/host/bb"
 	"github.com/metalmatze/kelpie/internal/host/external"
 	"github.com/metalmatze/kelpie/internal/host/hc"
 	"github.com/metalmatze/kelpie/internal/host/herdr"
@@ -224,6 +225,9 @@ func (d *daemon) initHosts(cfg *config.Config, dryRun bool) error {
 	}
 	if r := cfg.Hosts.Rex; r.Enabled {
 		d.hosts = append(d.hosts, &rex.Rex{Socket: r.Socket, Poll: r.Poll.Duration})
+	}
+	if b := cfg.Hosts.BB; b.Enabled {
+		d.hosts = append(d.hosts, &bb.BB{Bin: b.Bin, Poll: b.Poll.Duration})
 	}
 	registerConfigHosts(cfg)
 	for _, eh := range cfg.ExternalHosts {
