@@ -127,18 +127,79 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestResolveJira(t *testing.T) {
+	jiraOnly := "providers:\n  jira: {command: ['" + build(t, "kelpie-jira") + "']}\n"
+	cfg, err := config.Parse(t.Context(), []byte(jiraOnly))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want []core.Subject
+		err  string
+	}{
+		{args: []string{"PROJ-123"}, want: []core.Subject{"jira:PROJ-123"}},
+		{args: []string{"jira", "proj-123"}, want: []core.Subject{"jira:PROJ-123"}},
+		{args: []string{"jira", "PROJ-1", "https://acme.atlassian.net/browse/PROJ-2"}, want: []core.Subject{"jira:PROJ-1", "jira:PROJ-2"}},
+		{args: []string{"jira:proj-7"}, want: []core.Subject{"jira:PROJ-7"}},
+		{args: []string{"https://acme.atlassian.net/browse/PROJ-123?focusedCommentId=1"}, want: []core.Subject{"jira:PROJ-123"}},
+		{args: []string{"https://acme.atlassian.net/jira/software/c/projects/PROJ/issues/PROJ-42"}, want: []core.Subject{"jira:PROJ-42"}},
+		{args: []string{"https://acme.atlassian.net/jira/software/c/projects/PROJ/boards/5?selectedIssue=PROJ-9"}, want: []core.Subject{"jira:PROJ-9"}},
+		{args: []string{"jira", "acme/api#7"}, err: "want a Jira issue key"},
+	} {
+		got, err := resolve(t.Context(), cfg, tc.args)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%v: got %v, %v; want error %q", tc.args, got, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%v: got %v, %v; want %v", tc.args, got, err, tc.want)
+		}
+	}
+
+	both := providers(t) + "  jira: {command: ['" + build(t, "kelpie-jira") + "']}\n"
+	cfg, err = config.Parse(t.Context(), []byte(both))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolve(t.Context(), cfg, []string{"PROJ-123"}); err == nil || !strings.Contains(err.Error(), "PROJ-123 could be jira or linear; name the provider") {
+		t.Errorf("bare ID ambiguity: %v", err)
+	}
+	if got, err := resolve(t.Context(), cfg, []string{"jira", "PROJ-123"}); err != nil || !slices.Equal(got, []core.Subject{"jira:PROJ-123"}) {
+		t.Errorf("explicit jira: %v %v", got, err)
+	}
+	if got, err := resolve(t.Context(), cfg, []string{"jira:PROJ-123"}); err != nil || !slices.Equal(got, []core.Subject{"jira:PROJ-123"}) {
+		t.Errorf("jira subject: %v %v", got, err)
+	}
+	if got, err := resolve(t.Context(), cfg, []string{"https://acme.atlassian.net/browse/PROJ-123"}); err != nil || !slices.Equal(got, []core.Subject{"jira:PROJ-123"}) {
+		t.Errorf("Jira URL: %v %v", got, err)
+	}
+	if got, err := resolve(t.Context(), cfg, []string{"https://linear.app/acme/issue/PROJ-123"}); err != nil || !slices.Equal(got, []core.Subject{"linear:PROJ-123"}) {
+		t.Errorf("Linear URL: %v %v", got, err)
+	}
+	if got, err := subjectOf(t.Context(), cfg, "https://acme.atlassian.net/browse/PROJ-123"); err != nil || got != "jira:PROJ-123" {
+		t.Errorf("--subject Jira URL: %v %v", got, err)
+	}
+}
+
 // github is a provider like any other: kelpie watch github <target>, as the
 // skill has always written it, now reaches it through the generic watch.
 func TestWatchCommands(t *testing.T) {
 	for args, want := range map[string]string{
-		"watch github acme/api#1":                "watch <provider target>",
-		"watch github":                           "watch <provider target>",
-		"watch linear ENG-1 --workspace w1":      "watch <provider target>",
-		"watch https://linear.app/a/issue/ENG-1": "watch <provider target>",
-		"unwatch linear:ENG-1":                   "unwatch subject <subject or provider target>",
-		"unwatch linear ENG-1":                   "unwatch subject <subject or provider target>",
-		"unwatch github acme/api#1":              "unwatch subject <subject or provider target>",
-		"unwatch subject github:acme/api#1":      "unwatch subject <subject or provider target>",
+		"watch github acme/api#1":                        "watch <provider target>",
+		"watch github":                                   "watch <provider target>",
+		"watch linear ENG-1 --workspace w1":              "watch <provider target>",
+		"watch https://linear.app/a/issue/ENG-1":         "watch <provider target>",
+		"watch jira PROJ-1 --workspace w1":               "watch <provider target>",
+		"watch https://acme.atlassian.net/browse/PROJ-1": "watch <provider target>",
+		"unwatch linear:ENG-1":                           "unwatch subject <subject or provider target>",
+		"unwatch linear ENG-1":                           "unwatch subject <subject or provider target>",
+		"unwatch jira:PROJ-1":                            "unwatch subject <subject or provider target>",
+		"unwatch jira PROJ-1":                            "unwatch subject <subject or provider target>",
+		"unwatch github acme/api#1":                      "unwatch subject <subject or provider target>",
+		"unwatch subject github:acme/api#1":              "unwatch subject <subject or provider target>",
 	} {
 		var cli CLI
 		p, err := kong.New(&cli, kong.Vars{"config": "x"})

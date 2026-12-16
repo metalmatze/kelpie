@@ -1,0 +1,242 @@
+# What kelpie needs to run the Jira integration: printed by kelpie-jira
+# describe, layered under the person's config.yaml by kelpie. The sources run
+# acli, so acli's own OAuth login (`acli jira auth status`) is the credential
+# and kelpie keeps none.
+kelpie: 1
+name: jira
+
+# The email acli acts as, which "@me" in rules.ignore_actors stands for, so
+# your own Jira comments are dropped.
+me: [me]
+
+# jira:PROJ-123 binds to the one workspace whose branch names the issue as a
+# whole word, in any case: proj-123-fix-auth and user/PROJ-123, not proj-1234,
+# xproj-123 or feat/MY_PROJ-123 (since Jira keys can contain underscores).
+branches:
+  - subject: "jira:{id}"
+    branch: '(?i)(?:^|[^a-z0-9_]){id}(?:$|[^0-9])'
+
+# A Jira Cloud browse/issue URL, a subject (jira:PROJ-123), or a bare issue
+# key (PROJ-123). Kept in step with parse in main.go.
+targets:
+  - "^https?://[A-Za-z0-9-]+\\.atlassian\\.net/browse/\
+    [A-Za-z][A-Za-z0-9_]*-\\d+(?:[/?#].*)?$"
+  - "^https?://[A-Za-z0-9-]+\\.atlassian\\.net/jira/\
+    (?:[^?#]*/)?issues/[A-Za-z][A-Za-z0-9_]*-\\d+(?:[/?#].*)?$"
+  - "^https?://[A-Za-z0-9-]+\\.atlassian\\.net/jira/\
+    [^#]*[?&]selectedIssue=[A-Za-z][A-Za-z0-9_]*-\\d+(?:[&#].*)?$"
+  - '^(?i:jira:)?[A-Za-z][A-Za-z0-9_]*-\d+$'
+
+defs: |
+  # Jira timestamps use local offsets like -0400/-0500 without a colon, and a
+  # single issue can mix offsets across DST. Normalize to UTC RFC 3339 while
+  # preserving fractional seconds so string sort/filter in jq and Go's
+  # time.RFC3339 parser in increased: true compare the same instants.
+  def jira_time:
+    if type == "string" then
+      (capture(
+        "^(?<dt>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+        + "(?<frac>\\.[0-9]+)?(?<tz>Z|[+-][0-9]{2}:?[0-9]{2})$"
+      )? // null) as $m
+      | if $m == null then .
+        else
+          (($m.dt + ($m.tz
+            | sub("^(?<h>[+-][0-9]{2})(?<m>[0-9]{2})$"; "\(.h):\(.m)")))
+           | fromdateiso8601 | todateiso8601)
+          | sub("Z$"; ($m.frac // "") + "Z")
+        end
+    else . end;
+
+  # Actor identity for rules.ignore_actors: app accounts get "[bot]" so
+  # "*[bot]" drops Jira automation, and people use their lowercased email so
+  # "@me" from `acli jira auth status` drops your own comments (falling back
+  # to displayName when emailAddress is absent).
+  def jira_actor:
+    if . == null then ""
+    elif .accountType == "app" then "\(.displayName // "jira")[bot]"
+    elif (.emailAddress // "") != "" then (.emailAddress | ascii_downcase)
+    else (.displayName // "") end;
+
+  # Human display name for summaries; never emits untrusted issue text.
+  def jira_name:
+    if . == null then ""
+    elif (.displayName // "") != "" then .displayName
+    elif (.emailAddress // "") != "" then .emailAddress
+    else "someone" end;
+
+  # One Jira issue as an observation, for the jira and jira-issue sources.
+  # Open/done state follows statusCategory.key == "done" rather than status
+  # names, so custom Jira workflows work. Summary, description, and comment
+  # bodies are never mapped or emitted; agents fetch them with acli.
+  # acli's .self uses an internal shard host (*.prod.atl-paas.net), never the
+  # tenant browse URL, so fetch runs acli directly instead of emitting .self.
+  def jira_issue: select(. != null)
+    | ((.fields.status.statusCategory.key // "") == "done") as $done
+    | (.fields.status.name // "") as $status
+    | ([.fields.comment.comments[]? | {
+        at: (.created | jira_time),
+        actor: (.author | jira_actor),
+        name: (.author | jira_name)
+      }] | sort_by(.at)) as $comments
+    | [.fields.issuelinks[]?
+        | select(.inwardIssue != null and (
+            ((.type.inward // "" | ascii_downcase) | contains("blocked by"))
+            or ((.type.name // "" | ascii_downcase) == "blocks")
+          ))
+        | .inwardIssue
+        | {
+            id: .key,
+            state: (.fields.status.name // ""),
+            done: ((.fields.status.statusCategory.key // "") == "done")
+          }
+      ] as $blockers
+    | {
+      subject: "jira:\(.key)",
+      fields: {
+        id: .key,
+        status: $status,
+        resolution: (.fields.resolution.name // ""),
+        done: $done,
+        open: ($done | not),
+        # Empty once done, which status.changed ignores: state.done reports
+        # completion, and keeping the last open status stops a false
+        # status.changed if the issue later reopens to the same status.
+        open_status: (if $done then "" else $status end),
+        assignee: (.fields.assignee | if . == null then "" else jira_name end),
+        comment_at: $comments[-1].at,
+        comments: $comments,
+        blockers: $blockers,
+        blockers_done: ([$blockers[] | select(.done)] | length)
+      },
+      fetch: ["acli", "jira", "workitem", "view", .key]
+    };
+
+sources:
+  # Jira issues assigned to you: the open ones, and those updated within a
+  # day while done so completing one is seen. Its events reach a workspace
+  # only through branch binding; for an explicitly watched issue, jira-issue
+  # reports them instead.
+  #
+  # acli jira workitem search rejects comment, issuelinks, updated and
+  # resolution in --fields, and returns null for changelog, so this list
+  # tracks status, completion and reopen without actor attribution (reassignment
+  # away drops the issue from assignee = currentUser()); watch an issue
+  # explicitly with `kelpie watch jira <KEY>` for assignee, comments and
+  # blockers too.
+  - name: jira
+    adapter: cli
+    every: 120s
+    # An issue that left the list comes back new, not as one stale update.
+    forget_missing: true
+    # Matches --limit 50 below; an issue falling off a full page stays saved.
+    page: 50
+    run:
+      - acli
+      - jira
+      - workitem
+      - search
+      - --jql
+      - >-
+        assignee = currentUser() AND
+        (statusCategory != Done OR updated >= -1d)
+        ORDER BY updated DESC
+      - --fields
+      - "key,status"
+      - --limit
+      - "50"
+      - --json
+    map: '.[]? | jira_issue'
+    transitions:
+      - &jira_status
+        field: open_status
+        changed: true
+        ignore: [""]
+        kind: status.changed
+        summary: '"\($old.status) → \(.status)"'
+      # No actor: completion ends the binding even on self-close.
+      - &jira_done
+        field: done
+        to: true
+        kind: state.done
+        urgent: true
+        terminal: true
+        summary: |
+          "\(.status)"
+          + (if .resolution != "" then " (\(.resolution))" else "" end)
+          + "; kelpie stops watching"
+      # Completing ended the watch or branch binding, so this reports when the
+      # issue opens again, even if it returns to the same status it had before.
+      - &jira_reopened
+        field: open
+        to: true
+        kind: state.reopened
+        summary: '"reopened: \($old.status) → \(.status)"'
+
+  # One watched Jira issue: kelpie watch jira <KEY or URL>, until its status
+  # category is done or the pane goes away. Polls every 60 s with acli.
+  # Keeps $subject so moving an issue to another project keeps the watch
+  # working. acli returns null for changelog, so status/assignee/reopen have
+  # no actor attribution while comments carry full author info for @me and
+  # *[bot] filtering.
+  - name: jira-issue
+    adapter: cli
+    every: 60s
+    for_each: {subjects: "jira:{id}"}
+    run:
+      - acli
+      - jira
+      - workitem
+      - view
+      - "{id}"
+      - --fields
+      - "status,assignee,comment,issuelinks,resolution"
+      - --json
+    map: jira_issue | .subject = $subject
+    refuse: 'if .done then "\(.id) is already \(.status)" else "" end'
+    # PROJ-123 In Progress, PROJ-123 In Progress ⛔1 (one open blocker)
+    badge: |
+      "\(.id) \(.status)"
+      + ([.blockers[] | select(.done | not)]
+         | if length > 0 then " ⛔\(length)" else "" end)
+    transitions:
+      - *jira_status
+      - field: assignee
+        changed: true
+        kind: assignee.changed
+        summary: |
+          if .assignee == "" then "unassigned"
+          else "assigned to \(.assignee)" end
+      - field: comment_at
+        increased: true
+        ignore: [null]
+        kind: comment.added
+        # Several authors have no single actor and always go through, so a
+        # reply of yours does not hide the comment it answers.
+        actor: |
+          [.comments[] | select(.at > ($old.comment_at // "")) | .actor]
+          | unique | if length == 1 then .[0] else "" end
+        summary: |
+          [.comments[] | select(.at > ($old.comment_at // ""))] as $new
+          | "\($new | length) new by "
+            + ($new
+               | map(.name | if . == "" then "someone" else . end)
+               | unique | join(", "))
+        fetch: |
+          [
+            "acli", "jira", "workitem", "comment", "list",
+            "--key", .id, "--order", "-created", "--limit", "10"
+          ]
+      - field: blockers_done
+        increased: true
+        kind: blocker.done
+        summary: |
+          ([$old.blockers[]? | select(.done) | .id]) as $seen
+          | [.blockers[]
+             | select(.done and (.id as $id | $seen | index($id) | not))]
+            as $new
+          | ([.blockers[] | select(.done | not)] | length) as $open
+          | "blocker \($new | map("\(.id) is \(.state)") | join(", "))"
+            + (if $open == 0 then "; no open blockers left"
+               else "; \($open) still open" end)
+      - *jira_done
+      - *jira_reopened

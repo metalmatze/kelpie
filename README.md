@@ -5,7 +5,7 @@
 **Stop telling your coding agents what happened while they were idle.** kelpie watches anything you point it at, such as pull requests, CI runs, Linear issues, or a deploy, and types each update into the terminal of the agent that owns the work, so you don't have to do it by hand any longer.
 
 - **Any agent.** Claude Code, Codex, or any other coding agent in [herdr](https://herdr.dev) (the terminal UI or herdr GPUI), [Orca](docs/hosts.md#orca), [Rex](docs/hosts.md#rex), or an [external host](docs/hosts.md#external-hosts). kelpie delivers through the host, so the agent needs no plugin or MCP server to receive updates.
-- **Anything you want watched.** GitHub and Linear today, Kubernetes next. Each integration is a small provider, and a source is a command plus a jq mapping in YAML, so you can add your own.
+- **Anything you want watched.** GitHub, Linear, and Jira today, Kubernetes next. Each integration is a small provider, and a source is a command plus a jq mapping in YAML, so you can add your own.
 
 A coding agent's turn ends when it pushes. It never sees CI fail ten minutes later, the reviewer ask for changes, or the Linear issue move back to Todo. So you check yourself, copy the failing check or the review into the agent's terminal, and do it again for the next one.
 
@@ -55,6 +55,15 @@ kelpie watch linear ENG-123
 kelpie watch linear inbox
 ```
 
+### Jira
+
+- **Issues:** status and assignee changes, comments, blocking issues done, completion, and reopens across custom Jira workflows.
+- **Your assigned issues:** reach the agent whose branch names them, such as `proj-123-fix-auth`, without a watch.
+
+```sh
+kelpie watch jira PROJ-123
+```
+
 ### Reminders
 
 Built into kelpie, no provider needed. A reminder prompts the agent with your text, once or on a schedule.
@@ -86,9 +95,10 @@ kelpie needs:
 - herdr 0.9.5 or later, herdr GPUI, the Orca app, Rex, or an [external host](docs/hosts.md#external-hosts) binary. kelpie reaches agents through any enabled host.
 - For GitHub: the GitHub CLI `gh`, logged in (`gh auth status`). kelpie uses the same GitHub access as your agent.
 - For Linear: `curl`, and a Linear personal API key with Read permission, stored with `kelpie auth login linear`.
+- For Jira: the Atlassian CLI `acli`, logged in (`acli jira auth status`).
 - `jq` and `bash`, for the herdr plugin only.
 
-Install the binaries `kelpie` and the providers `kelpie-github` and `kelpie-linear`, then write a starter config. It registers GitHub; [configuration](docs/configuration.md#providers) shows how to add Linear or drop GitHub.
+Install the binaries `kelpie` and the providers `kelpie-github`, `kelpie-linear`, and `kelpie-jira`, then write a starter config. It registers GitHub; [configuration](docs/configuration.md#providers) shows how to add Linear or Jira or drop GitHub.
 
 ```sh
 go install github.com/metalmatze/kelpie/cmd/...@latest
@@ -152,9 +162,9 @@ A watch ends by itself when the PR merges or closes, or when the agent's pane cl
 
 ## How it works
 
-kelpie polls with the CLIs your agent already uses: `gh` for GitHub, and `curl` against Linear's API. It compares each result with the previous one, turns the differences into events, and ignores your own actions and most bots. Events wait 30 seconds, so a burst arrives as one update; failed checks and merges wait 5. In herdr, kelpie delivers with `herdr agent prompt`. If the agent is blocked at a question, the update waits until it can take input.
+kelpie polls with the CLIs your agent already uses: `gh` for GitHub, `acli` for Jira, and `curl` against Linear's API. It compares each result with the previous one, turns the differences into events, and ignores your own actions and most bots. Events wait 30 seconds, so a burst arrives as one update; failed checks and merges wait 5. In herdr, kelpie delivers with `herdr agent prompt`. If the agent is blocked at a question, the update waits until it can take input.
 
-Sources are YAML: a command, a jq mapping, and the transitions that become events. A new source needs no Go code. Integrations ship as separate binaries, called providers: `kelpie-github` and `kelpie-linear` are the first two. A provider talks to kelpie only through its command line and stdout, so it can live in its own repository and be written in any language; DESIGN.md describes the protocol in "Integration binaries".
+Sources are YAML: a command, a jq mapping, and the transitions that become events. A new source needs no Go code. Integrations ship as separate binaries, called providers: `kelpie-github`, `kelpie-linear`, and `kelpie-jira` are the first three. A provider talks to kelpie only through its command line and stdout, so it can live in its own repository and be written in any language; DESIGN.md describes the protocol in "Integration binaries".
 
 ## Limitations
 

@@ -1,0 +1,24 @@
+[
+  {
+    "changelog": null,
+    "id": "10042",
+    "key": "PROJ-42",
+    "self": "https://jira-prod-us-mc-43-3.prod.atl-paas.net/rest/api/3/issue/10042",
+    "fields": {
+      "status": {
+        "id": "6",
+        "name": "Closed",
+        "statusCategory": {
+          "id": 3,
+          "key": "done",
+          "name": "Done"
+        }
+      },
+      "assignee": {
+        "accountType": "atlassian",
+        "displayName": "Me User",
+        "emailAddress": "me@example.com"
+      }
+    }
+  }
+]

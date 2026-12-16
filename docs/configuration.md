@@ -47,7 +47,7 @@ The comments in the default file describe the rest.
 
 ## Sources
 
-The config defines each source as a command (`gh` for GitHub, `curl` for Linear), a jq mapping, and the transitions that become events. A new source needs no Go code. The `github` provider has `github-pr`, `github-checks`, `github-issue`, `github-discussion`, `github-run`, `github-inbox`, `github-inbox-org`, and `github-release`; the `linear` provider has `linear` and `linear-issue`. To run one source once and print what it observes, use `kelpie source test`. `github-pr`, `github-issue`, `github-discussion`, `github-run`, `github-release`, `linear-issue`, and the inbox sources need `--subject`:
+The config defines each source as a command (`gh` for GitHub, `curl` for Linear, `acli` for Jira), a jq mapping, and the transitions that become events. A new source needs no Go code. The `github` provider has `github-pr`, `github-checks`, `github-issue`, `github-discussion`, `github-run`, `github-inbox`, `github-inbox-org`, and `github-release`; the `linear` provider has `linear`, `linear-issue`, and `linear-inbox`; the `jira` provider has `jira` and `jira-issue`. To run one source once and print what it observes, use `kelpie source test`. `github-pr`, `github-issue`, `github-discussion`, `github-run`, `github-release`, `linear-issue`, `jira-issue`, and the inbox sources need `--subject`:
 
 ```sh
 kelpie source test github-pr --subject https://github.com/prometheus-community/pyrra/pull/2013
@@ -55,15 +55,16 @@ kelpie source test github-pr --subject https://github.com/prometheus-community/p
 
 ## Providers
 
-A provider is an integration in a binary of its own: `kelpie-github` and `kelpie-linear`. kelpie runs only the providers your file lists, with the command you give. It never searches `PATH` for other `kelpie-*` binaries:
+A provider is an integration in a binary of its own: `kelpie-github`, `kelpie-linear`, and `kelpie-jira`. kelpie runs only the providers your file lists, with the command you give. It never searches `PATH` for other `kelpie-*` binaries:
 
 ```yaml
 providers:
   github: {command: [kelpie-github]}
   linear: {command: [/Users/me/go/bin/kelpie-linear]}
+  jira: {command: [kelpie-jira]}
 ```
 
-At start, kelpie runs `<command> describe`. The provider prints its sources, its credential, the branch names that bind its subjects, and the URLs and IDs it parses. `kelpie-github` also names a `me` command, which prints the login `gh` acts as. The daemon runs it at start, so `@me` in `rules.ignore_actors` drops your own GitHub activity. Its sources layer between the default and your file, so a source of the same name in your file replaces the provider's. `kelpie config show` marks each source that came from a provider and lists what each provider contributed. A provider whose `describe` fails or takes longer than 10 seconds is skipped with a warning, and kelpie runs without it.
+At start, kelpie runs `<command> describe`. The provider prints its sources, its credential, the branch names that bind its subjects, and the URLs and IDs it parses. `kelpie-github` and `kelpie-jira` also name a `me` command, which prints the identity `gh` or `acli` acts as. The daemon runs it at start, so `@me` in `rules.ignore_actors` drops your own activity. Its sources layer between the default and your file, so a source of the same name in your file replaces the provider's. `kelpie config show` marks each source that came from a provider and lists what each provider contributed. A provider whose `describe` fails or takes longer than 10 seconds is skipped with a warning, and kelpie runs without it.
 
 `kelpie watch <provider> <target>` runs `<command> subject <target>` in your shell, in the current directory, and watches what it prints. `kelpie watch <target>` without a provider name works for a URL or ID that exactly one provider claims, such as a Linear issue URL. If two providers claim it, kelpie asks for the provider name. A subject, as `kelpie status` lists it, needs no provider. kelpie refuses anything else and lists the providers. An org name alone needs its provider, as in `kelpie watch github org`, because any provider's ID could be a bare word.
 
