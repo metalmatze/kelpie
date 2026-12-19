@@ -750,7 +750,8 @@ func TestDeliverBot(t *testing.T) {
 func TestBotStateReady(t *testing.T) {
 	rows := func(second string) []worktree {
 		return []worktree{{WorktreeID: "folder:f1", Path: "/bots/rem", Bot: "Reminders", Agents: []agent{
-			{PaneKey: chatPane + "s1:leaf", State: "idle"}, {PaneKey: chatPane + "s2:leaf", State: second}}}}
+			{PaneKey: chatPane + "s1:leaf", State: "idle"}, {PaneKey: chatPane + "s2:leaf", State: second},
+		}}}
 	}
 	o := &Orca{folderBots: map[string]string{"folder:f1": "b1"}}
 	var ev readyEvents
