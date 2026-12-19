@@ -185,3 +185,24 @@ func TestRenderProviderBranchBinding(t *testing.T) {
 		t.Errorf("got:\n%s\nwant a line %q", got, want)
 	}
 }
+
+// A batch waiting for a workspace that is gone goes to the workspace that
+// took over its watches, like an Orca bot whose chat closed, instead of
+// being dropped as closed.
+func TestMoveQueuedBatch(t *testing.T) {
+	r, h, _ := setup(t)
+	e := ev("reminder.due", "", false)
+	e.Workspace = "w1:p1"
+	r.Route(e)
+	r.binder.SetWorkspaces("fake", []host.Workspace{{Host: "fake", ID: "w2:p1"}})
+	r.Move("w1:p1", "w2:p1")
+	wait(t, h)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !slices.Equal(h.to, []string{"w2:p1"}) {
+		t.Errorf("delivered to %v; want w2:p1", h.to)
+	}
+	if q := r.Queued(); len(q) != 0 {
+		t.Errorf("still queued: %v", q)
+	}
+}

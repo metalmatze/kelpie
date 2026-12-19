@@ -11,7 +11,7 @@ kelpie is a daemon that polls the pull requests, issues, discussions, workflow r
 
 When a PR or an issue comes up (you opened the PR, or the user linked or named one to work on):
 
-1. Check `$HERDR_PANE_ID`, `$HC_TERMINAL_ID`, `$ORCA_WORKTREE_ID` (with `$ORCA_PANE_KEY`) or `$ORCA_AGENT_SESSION_ID` is set (the last one in an Orca chat, which has no `$ORCA_WORKTREE_ID`). kelpie reaches this session only through a herdr pane, a herdr-core terminal, or an Orca worktree's terminal or chat; without any of them, tell the user kelpie cannot reach this session and stop. kelpie names this session's workspace by the pane ID in herdr, by `hc:$HC_TERMINAL_ID` in herdr-core, and in Orca by your pane, `orca:pane:` and `$ORCA_PANE_KEY`, `@` and `$ORCA_WORKTREE_ID` (in a chat kelpie looks up the pane and worktree; without a pane key, or when Orca does not name an agent in your terminal, it is the worktree, `orca:` and the worktree ID); "this pane" below means that workspace. If a kelpie command in an Orca chat says it is not inside a workspace, ask the user for the worktree's ID as `kelpie status` lists it and pass it with `--workspace`.
+1. Check `$HERDR_PANE_ID`, `$HC_TERMINAL_ID`, `$ORCA_WORKTREE_ID` (with `$ORCA_PANE_KEY`) or `$ORCA_AGENT_SESSION_ID` is set (the last one in an Orca chat, which has no `$ORCA_WORKTREE_ID`). kelpie reaches this session only through a herdr pane, a herdr-core terminal, or an Orca worktree's terminal or chat; without any of them, tell the user kelpie cannot reach this session and stop. kelpie names this session's workspace by the pane ID in herdr, by `hc:$HC_TERMINAL_ID` in herdr-core, and in Orca by your pane, `orca:pane:` and `$ORCA_PANE_KEY`, `@` and `$ORCA_WORKTREE_ID` (in a chat kelpie looks up the pane and worktree; without a pane key, or when Orca does not name an agent in your terminal, it is the worktree, `orca:` and the worktree ID); "this pane" below means that workspace. In an Orca bot's chat (the working directory is under `~/.orca/bots/`), the workspace is that chat of the bot, `orca:bot:<bot id>/chat:<session id>`. Its watches and reminders belong to the whole bot: they move to the bot's Home Chat once this chat is closed, they end only when the bot is removed, and any of the bot's chats can list or end them. If a kelpie command in an Orca chat says it is not inside a workspace, ask the user for the worktree's ID as `kelpie status` lists it and pass it with `--workspace`.
 2. Run `kelpie status`. If it lists the PR (`github:owner/repo#N`) or issue (`github-issue:owner/repo#N`) for this pane, it is already watched: stop. Other panes watching the same one do not matter: each pane gets its own updates.
 3. Ask once with AskUserQuestion: "Watch owner/repo#N with kelpie?", options "Watch" and "Not now". "Not now" holds for it for the rest of the conversation; offer again only if the user brings it up.
 4. On "Watch", run `kelpie watch github <pr-or-issue-url>` (`owner/repo#N` works too: kelpie asks GitHub whether it is a PR or an issue). Done when it prints `watching <subject>`.
@@ -20,7 +20,7 @@ When you open a PR for a watched issue, offer a watch for the PR too: the issue 
 
 If either command says "kelpie daemon is not running", ask the user to start `kelpie daemon` in another pane and retry once they confirm it runs. If `kelpie watch github` says `no provider "github"`, GitHub is not set up: tell the user that kelpie needs `providers: {github: {command: [kelpie-github]}}` in its config, and do not edit the config yourself. Report any other error as is.
 
-The watch ends by itself when the PR is merged or closed or the issue is closed, or when this pane closes (in Orca: when the pane closes the watch falls back to the worktree, and ends when the worktree is removed or archived). `kelpie unwatch github <url>` ends it early, for this pane only (in Orca, from a pane that is not watching it, it ends the worktree's watch instead).
+The watch ends by itself when the PR is merged or closed or the issue is closed, or when this pane closes (in Orca: when the pane closes the watch falls back to the worktree, and ends when the worktree is removed or archived; in an Orca bot's chat it falls back to the bot, and ends only when the bot is removed). `kelpie unwatch github <url>` ends it early, for this pane only (in Orca, from a pane that is not watching it, it ends the worktree's watch instead).
 
 ## Watch a discussion
 
@@ -63,7 +63,7 @@ When the user wants to hear when a project ships a release (an upstream fix they
 1. Run `kelpie status`. A `github-release:owner/repo` line for this pane means it is already watched: stop.
 2. Run `kelpie watch github https://github.com/<owner>/<repo>/releases`; any releases page works, a single release included. Plain `owner/repo` means the repo's notifications instead. Done when it prints `watching github-release:owner/repo`.
 
-kelpie checks once an hour and reports only full releases published after the watch starts: not pre-releases, drafts or the releases that already exist. The watch never ends by itself; `kelpie unwatch github <releases-url>` ends it for this pane, and it also ends when this pane closes.
+kelpie checks once an hour and reports only full releases published after the watch starts: not pre-releases, drafts or the releases that already exist. The watch never ends by itself; `kelpie unwatch github <releases-url>` ends it for this pane, and it also ends when this pane closes (in an Orca bot: only when the bot is removed).
 
 ## Set a reminder
 
@@ -77,7 +77,7 @@ When the user asks to follow up later ("check the PR again tomorrow at 10", "ret
 3. If it is about a PR or an issue, add `--subject <url>`: the reminder then brings its fetch command and any pending updates.
 4. Run `kelpie remind <flags> "<text>"` and tell the user the due time it prints, so they can catch a wrong date.
 
-`kelpie reminders` lists this pane's reminders; `kelpie unremind <id>` cancels one. One-shot reminders end after they fire; cron reminders run until cancelled. All of them end when this pane closes.
+`kelpie reminders` lists this pane's reminders; `kelpie unremind <id>` cancels one. One-shot reminders end after they fire; cron reminders run until cancelled. All of them end when this pane closes (in an Orca bot: only when the bot is removed; they move to its Home Chat once this chat is closed).
 
 ## Act on an update
 

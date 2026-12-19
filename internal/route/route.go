@@ -111,6 +111,31 @@ func (r *Router) Kick(id string) {
 	go r.flush(id)
 }
 
+// Move hands the undelivered batch of workspace from, which is gone, to
+// workspace to, which took over its watches and reminders, like an Orca
+// bot whose chat closed while an update waited for it. Without it, the
+// next flush would drop the batch as closed.
+func (r *Router) Move(from, to string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	q, ok := r.queues[from]
+	if !ok || from == to {
+		return
+	}
+	if q.timer != nil {
+		q.timer.Stop()
+	}
+	delete(r.queues, from)
+	if len(q.items) == 0 {
+		return
+	}
+	slog.Info("queued batch moves", "from", from, "to", to, "events", len(q.items))
+	t := r.queue(to)
+	t.items = append(t.items, q.items...)
+	t.retrying = true // so the agent turning ready sends it at once
+	r.schedule(to, t, r.delivery.UrgentDebounce.Duration)
+}
+
 // Queued counts undelivered events per workspace.
 func (r *Router) Queued() map[string]int {
 	r.mu.Lock()

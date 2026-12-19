@@ -429,17 +429,25 @@ func (d *daemon) Watch(ctx context.Context, req control.WatchRequest) (control.W
 	// way a pane takes over the worktree's binding below: both bound, the
 	// worktree's best agent, most likely that pane's, would get every update
 	// twice.
-	if pane, ok := d.paneWatching(subject, ws.ID); ok {
+	group, grouped := d.group(ws.ID)
+	if pane, ok := d.paneWatching(subject, ws.ID); ok && !grouped {
 		slog.Info("watch stays with the pane", "subject", subject, "workspace", ws.ID, "pane", pane.ID)
 		ws = pane
 	}
 	resp := control.WatchResponse{Subject: subject, Workspace: ws.ID}
 	// A pane takes over its fallback's binding of the subject: a branch
 	// binding, or a watch made before panes were workspaces, would deliver
-	// the same update a second time, to the worktree's best agent.
+	// the same update a second time, to the worktree's best agent. A member
+	// of a group, like a bot's chat, takes over the group's binding too,
+	// wherever in the group it is.
 	from, _ := d.fallback(ws.ID)
+	var takeover []core.Binding
 	for _, bd := range d.binder.Bindings(subject) {
-		if bd.Workspace != ws.ID && bd.Workspace != from {
+		switch g, ok := d.group(bd.Workspace); {
+		case bd.Workspace == ws.ID:
+		case bd.Workspace == from, grouped && ok && g == group:
+			takeover = append(takeover, bd)
+		default:
 			resp.Others = append(resp.Others, bd.Workspace)
 		}
 	}
@@ -447,18 +455,18 @@ func (d *daemon) Watch(ctx context.Context, req control.WatchRequest) (control.W
 	// Watching again from the same workspace keeps the original time; taking
 	// over the worktree's binding keeps its time.
 	since := time.Now()
-	if old, ok := d.binder.Binding(subject, from); ok {
-		since = old.Since
+	for _, old := range takeover {
+		if old.Since.Before(since) {
+			since = old.Since
+		}
 	}
 	if _, ok := d.binder.Binding(subject, ws.ID); !ok {
 		d.binder.Bind(core.Binding{Subject: subject, Workspace: ws.ID, Via: "explicit", Since: since})
 	}
 	// After the Bind: forgetting the last binding of a subject forgets its snapshots.
-	if from != "" && from != ws.ID {
-		if _, ok := d.binder.Binding(subject, from); ok {
-			d.binder.Unbind(subject, from)
-			slog.Info("watch moved to pane", "subject", subject, "from", from, "to", ws.ID)
-		}
+	for _, old := range takeover {
+		d.binder.Unbind(subject, old.Workspace)
+		slog.Info("watch moved", "subject", subject, "from", old.Workspace, "to", ws.ID)
 	}
 	// The last watch ending forgot the subject's snapshots, and the loop of
 	// that watch, which startWatches joins instead of replacing, may sleep up
@@ -721,6 +729,12 @@ func (d *daemon) fallBack(hostName string, list []host.Workspace) {
 	for _, r := range d.sched.List("") {
 		note(r.Workspace)
 	}
+	// A fired one-shot reminder leaves nothing bound, only its batch.
+	if d.router != nil {
+		for id := range d.router.Queued() {
+			note(id)
+		}
+	}
 	for _, id := range slices.Sorted(maps.Keys(gone)) {
 		to, ok := d.fallback(id)
 		if !ok {
@@ -733,6 +747,9 @@ func (d *daemon) fallBack(hostName string, list []host.Workspace) {
 		d.dropCovered(id, to, listed)
 		d.binder.Move(id, ws)
 		d.sched.Move(id, to)
+		if d.router != nil {
+			d.router.Move(id, to)
+		}
 		slog.Info("watch falls back", "from", id, "to", to)
 	}
 }
@@ -766,6 +783,15 @@ func (d *daemon) dropCovered(id, to string, listed map[string]host.Workspace) {
 func (d *daemon) unwatchTarget(subject core.Subject, id string) (string, error) {
 	if _, ok := d.binder.Binding(subject, id); ok {
 		return id, nil
+	}
+	// A group, like a bot and its chats, holds one binding of a subject,
+	// which any member ends.
+	if group, ok := d.group(id); ok {
+		for _, bd := range d.binder.Bindings(subject) {
+			if g, ok := d.group(bd.Workspace); ok && g == group {
+				return bd.Workspace, nil
+			}
+		}
 	}
 	if from, ok := d.fallback(id); ok {
 		if _, ok := d.binder.Binding(subject, from); ok {
@@ -819,6 +845,15 @@ func (d *daemon) fallback(id string) (string, bool) {
 		return "", false
 	}
 	return f.Fallback(id)
+}
+
+// group is the group of workspace id, if its host groups workspaces.
+func (d *daemon) group(id string) (string, bool) {
+	g, ok := d.host(host.HostOf(id)).(host.Group)
+	if !ok {
+		return "", false
+	}
+	return g.Group(id)
 }
 
 func (d *daemon) Upsert(ws host.Workspace) {
@@ -995,4 +1030,12 @@ func (p printHost) Fallback(id string) (string, bool) {
 		return "", false
 	}
 	return f.Fallback(id)
+}
+
+func (p printHost) Group(id string) (string, bool) {
+	g, ok := p.Host.(host.Group)
+	if !ok {
+		return "", false
+	}
+	return g.Group(id)
 }

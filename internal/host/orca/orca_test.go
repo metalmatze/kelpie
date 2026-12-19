@@ -347,7 +347,8 @@ func TestPickPane(t *testing.T) {
 // objects, comma-separated), answers orchestration send with send, and
 // records the arguments of each send in a file, and those of terminal send
 // and worktree set in log+".terminal" and log+".set". terminal send reports
-// a started turn.
+// a started turn. bot list answers with the bots in log+".bots", and
+// without that file as an Orca too old for bots; bot chats answers with the chats in log+".chats".
 func fake(t *testing.T, worktrees, terminals, send string) (*Orca, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -362,6 +363,10 @@ case "$1 $2" in
 		echo ']}}'
 	else echo '{"ok":true,"result":{"worktrees":[` + worktrees + `]}}'; fi ;;
 "terminal list") echo '{"ok":true,"result":{"terminals":[` + terminals + `]}}' ;;
+"bot list")
+	if [ -f '` + log + `.bots' ]; then echo "{\"ok\":true,\"result\":{\"bots\":[$(cat '` + log + `.bots')]}}"
+	else echo '{"ok":false,"error":{"code":"invalid_argument","message":"unknown command"}}'; exit 1; fi ;;
+"bot chats") echo "{\"ok\":true,\"result\":{\"chats\":[$(cat '` + log + `.chats' 2>/dev/null)]}}" ;;
 "orchestration send")
 	if [ -n "$ORCA_AGENT_SESSION_ID$ORCA_AGENT_SESSION_SPAWN_TOKEN$ORCA_TERMINAL_HANDLE" ]; then echo '{"ok":false,"error":{"code":"consumer_fenced"}}'; exit 1; fi
 	printf '%s\n' "$*" >> '` + log + `'; echo '` + send + `'; exit 1 ;;
@@ -596,5 +601,146 @@ func TestPaneAgentLeaves(t *testing.T) {
 		if data, _ := os.ReadFile(log + f); len(data) > 0 {
 			t.Errorf("typed into the shell: %s", data)
 		}
+	}
+}
+
+// A bot's folder, "folder:f1", lists one chat, s1, besides a plain worktree.
+const (
+	botRows = `{"worktreeId":"folder:f1","path":"/bots/rem","bot":"Reminders","agents":[{"paneKey":"structured-agent-session-s1:leaf","state":"idle"}]},` +
+		`{"worktreeId":"r::/src","path":"/src"}`
+	botList = `{"id":"b1","name":"Reminders"},{"id":"b2","name":"remote","server":{"name":"altaria"}}`
+)
+
+func fakeBots(t *testing.T, worktrees, bots, chats, send string) (*Orca, string) {
+	t.Helper()
+	o, log := fake(t, worktrees, "", send)
+	if bots != "" {
+		if err := os.WriteFile(log+".bots", []byte(bots), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(log+".chats", []byte(chats), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return o, log
+}
+
+// A local bot is a workspace, and so is each of its open chats, in place of
+// its folder and the folder's panes. A bot on a paired server is not.
+func TestWorkspacesBots(t *testing.T) {
+	o, _ := fakeBots(t, botRows, botList, "", "")
+	list, err := o.Workspaces(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, ws := range list {
+		ids = append(ids, ws.ID)
+		if strings.HasPrefix(ws.ID, botPrefix) && (ws.Agent || ws.Path != "/bots/rem") {
+			t.Errorf("%s: Agent %v, path %q; want no agent, the folder's path", ws.ID, ws.Agent, ws.Path)
+		}
+	}
+	slices.Sort(ids)
+	want := []string{"orca:bot:b1", "orca:bot:b1/chat:s1", "orca:r::/src"}
+	if !slices.Equal(ids, want) {
+		t.Errorf("listed %v; want %v", ids, want)
+	}
+}
+
+// A failing bot list fails the poll, which would otherwise end every bot's
+// watches; an Orca too old to know the command lists no bots.
+func TestWorkspacesBotListFails(t *testing.T) {
+	o, log := fakeBots(t, `{"worktreeId":"r::/src","path":"/src"}`, "", "", "")
+	if list, err := o.Workspaces(context.Background()); err != nil || len(list) != 1 {
+		t.Errorf("Workspaces of an Orca without bot list = %v, %v; want the worktree", list, err)
+	}
+	// bot list answering with something else than JSON, as a crash would.
+	if err := os.WriteFile(log+".bots", []byte("}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Workspaces(context.Background()); err == nil {
+		t.Error("Workspaces with a failing bot list succeeded; want an error")
+	}
+}
+
+// A bot's chat falls back to the bot, and so do its folder and the panes in
+// it, which bound watches before bots were workspaces. The bot has none.
+func TestFallbackBot(t *testing.T) {
+	o, _ := fakeBots(t, botRows, botList, "", "")
+	if _, err := o.Workspaces(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{
+		"orca:bot:b1/chat:s1": "orca:bot:b1",
+		"orca:bot:b1":         "",
+		"orca:folder:f1":      "orca:bot:b1",
+		paneID("folder:f1", "structured-agent-session-s0:leaf"): "orca:bot:b1",
+		paneID("r::/src", "t1:leaf"):                            "orca:r::/src",
+	} {
+		if got, ok := o.Fallback(id); got != want || ok != (want != "") {
+			t.Errorf("Fallback(%s) = %q, %v; want %q", id, got, ok, want)
+		}
+	}
+	if g, ok := o.Group("orca:bot:b1/chat:s1"); !ok || g != "orca:bot:b1" {
+		t.Errorf("Group(chat) = %q, %v; want its bot", g, ok)
+	}
+	if _, ok := o.Group("orca:r::/src"); ok {
+		t.Error("a worktree is in a group")
+	}
+}
+
+// A chat of a bot names its bot's chat as the caller.
+func TestCallerBotChat(t *testing.T) {
+	o, _ := fakeBots(t, botRows, botList, "", "")
+	t.Setenv("ORCA_CLI_COMMAND", o.Bin)
+	t.Setenv("ORCA_WORKTREE_ID", "")
+	t.Setenv("ORCA_AGENT_SESSION_ID", "s1")
+	if got, ok := Caller(); !ok || got != "orca:bot:b1/chat:s1" {
+		t.Errorf("Caller = %q, %v; want orca:bot:b1/chat:s1", got, ok)
+	}
+}
+
+// A bot gets a handoff, as Orca tells a bot to ignore a status: a chat in
+// that chat, the bot in its Home Chat, each only when idle.
+func TestDeliverBot(t *testing.T) {
+	for _, v := range callerVars {
+		t.Setenv(v, "")
+	}
+	const ok = `{"ok":true,"result":{"message":{"id":"msg_1"}}}`
+	rows := func(state string) string {
+		return `{"worktreeId":"folder:f1","path":"/bots/rem","bot":"Reminders","agents":[{"paneKey":"structured-agent-session-s1:leaf","state":"` + state + `"}]}`
+	}
+	home := `{"id":"s1","home":true,"closed":false}`
+	for _, tc := range []struct {
+		name, ws, state, chats, to string
+		want                       error // nil, a sentinel, or errAny
+	}{
+		{name: "idle chat", ws: "orca:bot:b1/chat:s1", state: "idle", to: "--to orca_session_id:s1 --type handoff"},
+		{name: "working chat waits", ws: "orca:bot:b1/chat:s1", state: "working", want: host.ErrBusy},
+		{name: "closed chat", ws: "orca:bot:b1/chat:s9", state: "idle", want: errAny},
+		{name: "bot with an idle Home Chat", ws: "orca:bot:b1", state: "idle", chats: home, to: "--to bot:b1 --type handoff"},
+		{name: "bot with a blocked Home Chat", ws: "orca:bot:b1", state: "blocked", chats: home, want: host.ErrBlocked},
+		{name: "bot whose Home Chat is closed", ws: "orca:bot:b1", state: "working", chats: `{"id":"s1","home":true,"closed":true}`, to: "--to bot:b1 --type handoff"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, log := fakeBots(t, rows(tc.state), botList, tc.chats, ok)
+			err := o.Deliver(context.Background(), host.Workspace{Host: "orca", ID: tc.ws}, "[kelpie] hello")
+			switch {
+			case tc.want == nil && err != nil,
+				tc.want == errAny && (err == nil || errors.Is(err, host.ErrUnconfirmed)),
+				tc.want != nil && tc.want != errAny && !errors.Is(err, tc.want):
+				t.Errorf("Deliver = %v; want %v", err, tc.want)
+			}
+			data, _ := os.ReadFile(log)
+			if tc.to == "" {
+				if len(data) > 0 {
+					t.Errorf("sent %s; want nothing", data)
+				}
+				return
+			}
+			if !strings.Contains(string(data), "--from kelpie "+tc.to+" ") || !strings.Contains(string(data), botNote) {
+				t.Errorf("send args = %s", data)
+			}
+		})
 	}
 }

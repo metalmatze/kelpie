@@ -527,7 +527,7 @@ func (c *RemindersCmd) Run(ctx context.Context, g *Globals) error {
 	workspace, _ := callerWorkspace(ctx, c.Workspace, loadExternalHosts(ctx, g))
 	n := 0
 	for _, r := range st.Reminders {
-		if c.All || workspace == "" || r.Workspace == workspace {
+		if c.All || workspace == "" || sameOwner(r.Workspace, workspace) {
 			printReminder(r, true)
 			n++
 		}
@@ -536,6 +536,17 @@ func (c *RemindersCmd) Run(ctx context.Context, g *Globals) error {
 		fmt.Println("no reminders")
 	}
 	return nil
+}
+
+// sameOwner reports whether workspaces a and b are one, or one Orca bot and
+// its chats, which share their reminders.
+func sameOwner(a, b string) bool {
+	if a == b {
+		return true
+	}
+	botA, okA := orca.Bot(a)
+	botB, okB := orca.Bot(b)
+	return okA && okB && botA == botB
 }
 
 type UnremindCmd struct {
