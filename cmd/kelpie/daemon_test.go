@@ -679,22 +679,21 @@ func TestResyncBotChatFallback(t *testing.T) {
 	}
 }
 
-// kelpie reminders from a chat of a bot lists the bot's reminders, those of
-// its other chats included.
-func TestSameOwner(t *testing.T) {
-	for _, tc := range []struct {
-		a, b string
-		want bool
-	}{
-		{chat1, chat2, true},
-		{bot, chat1, true},
-		{chat1, "orca:bot:b2/chat:s1", false},
-		{"orca:r::/src", "orca:r::/src", true},
-		{paneA, paneWT, false},
-	} {
-		if got := sameOwner(tc.a, tc.b); got != tc.want {
-			t.Errorf("sameOwner(%s, %s) = %v; want %v", tc.a, tc.b, got, tc.want)
+// Status names the group of a bot's chats and of the bot, so kelpie
+// reminders from any of them lists the bot's reminders; a pane has none.
+func TestStatusGroups(t *testing.T) {
+	d, _ := botDaemon(t)
+	withRouter(d)
+	st := d.Status(t.Context())
+	for _, id := range []string{bot, chat1, chat2} {
+		if st.Owner(id) != bot {
+			t.Errorf("owner of %s = %s; want %s", id, st.Owner(id), bot)
 		}
+	}
+	p, _ := paneDaemon(t)
+	withRouter(p)
+	if st := p.Status(t.Context()); st.Owner(paneA) != paneA {
+		t.Errorf("owner of a pane = %s; want itself", st.Owner(paneA))
 	}
 }
 

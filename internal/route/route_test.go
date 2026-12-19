@@ -259,3 +259,35 @@ func TestMoveDuringFlush(t *testing.T) {
 		t.Errorf("delivered to %v; want w2:p1", g.to)
 	}
 }
+
+// An event routed to a workspace after Move gave its batch away, while the
+// workspace is gone, follows the batch; once the workspace is back, its
+// events stay with it.
+func TestMovedQueueAfterwards(t *testing.T) {
+	r, h, _ := setup(t)
+	r.binder.SetWorkspaces("fake", []host.Workspace{{Host: "fake", ID: "w2:p1"}})
+	e := ev("reminder.due", "", true)
+	e.Workspace = "w1:p1"
+	r.mu.Lock()
+	q := r.queue("w1:p1")
+	q.movedTo = "w2:p1"
+	q.items = append(q.items, item{ev: e})
+	r.mu.Unlock()
+	r.flush("w1:p1") // the workspace is gone: the item follows the batch
+	wait(t, h)
+	h.mu.Lock()
+	to := slices.Clone(h.to)
+	h.mu.Unlock()
+	if !slices.Equal(to, []string{"w2:p1"}) {
+		t.Fatalf("delivered to %v; want w2:p1", to)
+	}
+
+	r.binder.SetWorkspaces("fake", []host.Workspace{{Host: "fake", ID: "w1:p1"}, {Host: "fake", ID: "w2:p1"}})
+	r.Route(e) // the workspace is back
+	wait(t, h)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !slices.Equal(h.to, []string{"w2:p1", "w1:p1"}) {
+		t.Errorf("delivered to %v; want the second delivery to w1:p1", h.to)
+	}
+}

@@ -491,15 +491,8 @@ func (o *Orca) ready(rows []worktree, ev host.Events) {
 	folders := o.folderBots
 	o.mu.Unlock()
 	for _, w := range rows {
-		// A bot is ready once all of its chats are: its Home Chat is not
-		// known without asking bot chats, and Deliver checks it anyway.
 		if b, ok := folders[w.WorktreeID]; ok {
-			now[botID(b)] = w.state()
-			for _, a := range w.Agents {
-				if s, ok := a.session(); ok {
-					now[botChatID(b, s)] = a.state()
-				}
-			}
+			botStates(now, b, w)
 			continue
 		}
 		now[prefix+w.WorktreeID] = w.state()

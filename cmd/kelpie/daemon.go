@@ -653,7 +653,20 @@ func (d *daemon) Unwatch(_ context.Context, req control.WatchRequest) error {
 }
 
 func (d *daemon) Status(context.Context) control.Status {
-	return control.Status{Watches: d.binder.AllBindings(), Reminders: d.sched.List(""), Queued: d.router.Queued()}
+	st := control.Status{Watches: d.binder.AllBindings(), Reminders: d.sched.List(""), Queued: d.router.Queued(), Groups: map[string]string{}}
+	ids := []string{}
+	for _, ws := range d.binder.Workspaces() {
+		ids = append(ids, ws.ID)
+	}
+	for _, r := range st.Reminders {
+		ids = append(ids, r.Workspace)
+	}
+	for _, id := range ids {
+		if g, ok := d.group(id); ok {
+			st.Groups[id] = g
+		}
+	}
+	return st
 }
 
 // refreshWorkspaces asks every host for its full list, for startup and for a
@@ -748,15 +761,17 @@ func (d *daemon) fallBack(hostName string, list []host.Workspace) {
 			continue
 		}
 		d.dropCovered(id, to, listed)
-		d.binder.Move(id, ws)
-		d.sched.Move(id, to)
 		// A bot chat's undelivered batch follows it to the bot, which holds
 		// no other copy: a group binds a subject once. A pane's batch is
 		// dropped, as before: a sibling pane may hold a copy of it, which the
-		// worktree's best agent, likely that sibling, would get twice.
+		// worktree's best agent, likely that sibling, would get twice. Before
+		// the binder forgets the chat, so that a flush in between does not
+		// drop the batch as closed.
 		if _, ok := d.group(id); ok && d.router != nil {
 			d.router.Move(id, to)
 		}
+		d.binder.Move(id, ws)
+		d.sched.Move(id, to)
 		slog.Info("watch falls back", "from", id, "to", to)
 	}
 }
@@ -783,7 +798,9 @@ func (d *daemon) dropCovered(id, to string, listed map[string]host.Workspace) {
 }
 
 // unwatchTarget is the workspace whose watch of subject an unwatch from
-// workspace id ends: its own. Else, from a pane, its worktree's: a watch
+// workspace id ends: its own. Else, from a member of a group, like a bot's
+// chat, the group's, whichever member holds it. Else, from a pane, its
+// worktree's: a watch
 // made before panes were workspaces, or one that fell back. Else, from a
 // worktree, like a shell tab, the one pane of it that watches the subject,
 // which a watch from the worktree names as the one the updates go to.

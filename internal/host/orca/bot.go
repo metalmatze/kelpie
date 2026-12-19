@@ -47,7 +47,7 @@ func (o *Orca) botChat(ctx context.Context, rows []worktree, w worktree, session
 		slog.Warn("orca bot chat: bot not found; using its folder", "bot", w.Bot, "err", err)
 		return "", false
 	}
-	id, ok := botFolders(rows, bots)[w.WorktreeID]
+	id, ok := botFolders(rows, local(bots))[w.WorktreeID]
 	if !ok {
 		return "", false
 	}
@@ -61,8 +61,7 @@ type bot struct {
 	Server json.RawMessage `json:"server"`
 }
 
-// bots are the bots of this computer. Those on a paired server are left
-// out: their chats are not here to deliver to.
+// bots are every bot bot list names, local or on a paired server.
 func (o *Orca) bots(ctx context.Context) ([]bot, error) {
 	var resp struct {
 		Bots []bot `json:"bots"`
@@ -70,9 +69,15 @@ func (o *Orca) bots(ctx context.Context) ([]bot, error) {
 	if err := o.run(ctx, &resp, "bot", "list"); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(resp.Bots, func(b bot) bool {
+	return resp.Bots, nil
+}
+
+// local are the bots of this computer. Those on a paired server are left
+// out: their chats are not here to deliver to.
+func local(bots []bot) []bot {
+	return slices.DeleteFunc(slices.Clone(bots), func(b bot) bool {
 		return b.ID == "" || len(b.Server) > 0 && string(b.Server) != "null"
-	}), nil
+	})
 }
 
 // botFolders maps the folder workspace of each local bot to the bot's id.
@@ -102,12 +107,14 @@ func (o *Orca) botWorkspaces(ctx context.Context, rows []worktree) ([]host.Works
 	if err != nil && code(err) != "invalid_argument" {
 		return nil, nil, err
 	}
-	// worktree ps showing a bot's folder while bot list names no bot at all
-	// is an Orca not done starting, or one that stopped knowing bot list;
-	// either way listing no bots would end their watches.
+	// worktree ps showing a bot's folder while bot list names no bot at all,
+	// here or on a paired server, is an Orca not done starting, or one that
+	// stopped knowing bot list; either way listing no bots would end their
+	// watches.
 	if len(bots) == 0 && slices.ContainsFunc(rows, func(w worktree) bool { return w.Bot != "" }) {
 		return nil, nil, cmp.Or(err, errors.New("orca bot list names no bot, but worktree ps shows a bot's folder"))
 	}
+	bots = local(bots)
 	folders := botFolders(rows, bots)
 	o.mu.Lock()
 	o.folderBots = folders
@@ -206,4 +213,16 @@ func (o *Orca) deliverBot(ctx context.Context, bot, session, text string) error 
 		to = "orca_session_id:" + home
 	}
 	return o.send(ctx, to, "handoff", text+botNote)
+}
+
+// botStates adds the states of bot b, whose folder is w, and of its chats.
+// A bot is ready once all of its chats are: its Home Chat is not known
+// without asking bot chats, and Deliver checks it anyway.
+func botStates(now map[string]host.AgentState, b string, w worktree) {
+	now[botID(b)] = w.state()
+	for _, a := range w.Agents {
+		if s, ok := a.session(); ok {
+			now[botChatID(b, s)] = a.state()
+		}
+	}
 }

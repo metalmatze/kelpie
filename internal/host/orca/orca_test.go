@@ -780,11 +780,52 @@ func TestCallerBotChatUnlisted(t *testing.T) {
 }
 
 // bot list naming no bot while ps shows a bot's folder, as an Orca still
-// starting might, fails the poll instead of ending every bot's watches.
+// starting might, fails the poll instead of ending every bot's watches. One
+// naming only a paired server's bot has answered: no local bot is listed.
 func TestWorkspacesEmptyBotList(t *testing.T) {
-	o, _ := fakeBots(t, botRows, `{"id":"b2","name":"remote","server":{"name":"altaria"}}`, "", "")
+	o, log := fakeBots(t, botRows, "", "", "")
+	if err := os.WriteFile(log+".bots", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := o.Workspaces(context.Background()); err == nil {
-		t.Error("Workspaces with a bot folder and no local bot succeeded; want an error")
+		t.Error("Workspaces with a bot folder and an empty bot list succeeded; want an error")
+	}
+	o, _ = fakeBots(t, botRows, `{"id":"b2","name":"remote","server":{"name":"altaria"}}`, "", "")
+	list, err := o.Workspaces(context.Background())
+	if err != nil {
+		t.Fatalf("Workspaces with only a paired server's bot = %v; want no error", err)
+	}
+	if slices.ContainsFunc(list, func(ws host.Workspace) bool { return strings.HasPrefix(ws.ID, botPrefix) }) {
+		t.Errorf("listed %v; want no bot workspace for a paired server's bot", list)
+	}
+}
+
+// A local bot is listed with no chats open and no folder in worktree ps,
+// so its watches stay.
+func TestWorkspacesBotWithoutFolder(t *testing.T) {
+	o, _ := fakeBots(t, `{"worktreeId":"r::/src","path":"/src"}`, botList, "", "")
+	list, err := o.Workspaces(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(list, func(ws host.Workspace) bool { return ws.ID == "orca:bot:b1" && ws.Path == "" }) {
+		t.Errorf("listed %v; want orca:bot:b1 with no path", list)
+	}
+}
+
+// A failing bot chats makes delivery to the bot a plain retryable error,
+// with nothing sent.
+func TestDeliverBotChatsFails(t *testing.T) {
+	for _, v := range callerVars {
+		t.Setenv(v, "")
+	}
+	o, log := fakeBots(t, botRows, botList, "}", `{"ok":true,"result":{"message":{"id":"msg_1"}}}`)
+	err := o.Deliver(context.Background(), host.Workspace{Host: "orca", ID: "orca:bot:b1"}, "x")
+	if err == nil || errors.Is(err, host.ErrUnconfirmed) {
+		t.Errorf("Deliver = %v; want a retryable error", err)
+	}
+	if data, _ := os.ReadFile(log); len(data) > 0 {
+		t.Errorf("sent %s; want nothing", data)
 	}
 }
 

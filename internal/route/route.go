@@ -45,9 +45,11 @@ type queue struct {
 	retrying bool
 	failing  time.Time // first failed delivery since the last success
 	notified bool      // the person was told about this streak of failures
-	// movedTo is the workspace Move handed this queue's batch to. A flush
-	// already running when Move took the batch hands its items there too
-	// if it fails, instead of retrying a workspace that is gone.
+	// movedTo is the workspace Move handed this queue's batch to. Items that
+	// reach this queue after the move, from a flush that was running or an
+	// event routed while the workspace went, follow there, instead of being
+	// retried for, or dropped with, a workspace that is gone. It holds until
+	// the workspace is known again.
 	movedTo string
 }
 
@@ -92,7 +94,6 @@ func (r *Router) Route(ev core.Event) {
 	for _, t := range targets {
 		log.Info("queued", "workspace", t.Workspace.ID, "summary", ev.Summary)
 		q := r.queue(t.Workspace.ID)
-		q.movedTo = "" // a workspace that gets events again is back
 		q.items = append(q.items, item{ev: ev, bd: t.Binding, isNew: t.New})
 		r.schedule(t.Workspace.ID, q, delay)
 	}
@@ -201,6 +202,11 @@ func (r *Router) flush(id string) {
 	}
 
 	ws, ok := r.binder.Workspace(id)
+	if ok {
+		r.mu.Lock()
+		q.movedTo = "" // the workspace is back
+		r.mu.Unlock()
+	}
 	var err error
 	switch {
 	case ok:
@@ -211,7 +217,15 @@ func (r *Router) flush(id string) {
 		ws = host.Workspace{Host: host.HostOf(id), ID: id}
 		err = fmt.Errorf("%s has not listed its workspaces yet", ws.Host)
 	default:
-		slog.Info("drop batch: workspace closed", "workspace", id, "events", len(items))
+		r.mu.Lock()
+		to := q.movedTo
+		if to != "" {
+			r.handOver(id, to, items)
+		}
+		r.mu.Unlock()
+		if to == "" {
+			slog.Info("drop batch: workspace closed", "workspace", id, "events", len(items))
+		}
 		return
 	}
 	if errors.Is(err, host.ErrUnconfirmed) {
