@@ -697,3 +697,50 @@ func TestSameOwner(t *testing.T) {
 		}
 	}
 }
+
+// withRouter gives d a router whose batches wait an hour, so they stay
+// queued for the test to look at.
+func withRouter(d *daemon) {
+	hour := config.Duration{Duration: time.Hour}
+	d.router = route.New(d.ctx, config.Delivery{Debounce: hour, UrgentDebounce: hour, Retry: hour, Prefix: "[kelpie]"}, route.NewRules(config.Rules{}, nil), d.binder, d.hosts)
+}
+
+// An update waiting for a bot chat that closes, like a fired one-shot
+// reminder that left nothing bound, moves to the bot; one waiting for a
+// closed pane is dropped, as before, since a sibling may hold its copy.
+func TestResyncMovesQueuedBatchOfBotChatOnly(t *testing.T) {
+	d, bh := botDaemon(t)
+	withRouter(d)
+	d.router.Route(core.Event{Subject: "reminder:r1", Kind: "reminder.due", Workspace: chat1, Summary: "look"})
+	d.Resync("orca", []host.Workspace{bh.list[0], bh.list[2]}) // chat1 closed
+	if q := d.router.Queued(); q[bot] != 1 || q[chat1] != 0 {
+		t.Errorf("queued = %v; want the batch under the bot", q)
+	}
+
+	p, ph := paneDaemon(t)
+	withRouter(p)
+	p.router.Route(core.Event{Subject: "reminder:r1", Kind: "reminder.due", Workspace: paneA, Summary: "look"})
+	p.Resync("orca", ph.list[:1]) // the pane closed
+	if q := p.router.Queued(); q[paneWT] != 0 {
+		t.Errorf("queued = %v; want the pane's batch not moved to the worktree", q)
+	}
+}
+
+// A watch from a chat takes over the bot's own watch of the subject, and
+// one from the bot takes over a chat's: a bot holds one.
+func TestWatchBotAndChatTakeOver(t *testing.T) {
+	d, _ := botDaemon(t)
+	d.binder.Bind(core.Binding{Subject: "rel:acme", Workspace: bot, Via: "explicit", Since: time.Now()})
+	if _, err := d.Watch(t.Context(), control.WatchRequest{Subject: "rel:acme", Workspace: chat1}); err != nil {
+		t.Fatal(err)
+	}
+	if got := workspacesOf(d, "rel:acme"); !slices.Equal(got, []string{chat1}) {
+		t.Errorf("watch is on %v; want the chat", got)
+	}
+	if _, err := d.Watch(t.Context(), control.WatchRequest{Subject: "rel:acme", Workspace: bot}); err != nil {
+		t.Fatal(err)
+	}
+	if got := workspacesOf(d, "rel:acme"); !slices.Equal(got, []string{bot}) {
+		t.Errorf("watch is on %v; want the bot, which asked last", got)
+	}
+}

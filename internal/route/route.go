@@ -45,6 +45,10 @@ type queue struct {
 	retrying bool
 	failing  time.Time // first failed delivery since the last success
 	notified bool      // the person was told about this streak of failures
+	// movedTo is the workspace Move handed this queue's batch to. A flush
+	// already running when Move took the batch hands its items there too
+	// if it fails, instead of retrying a workspace that is gone.
+	movedTo string
 }
 
 func New(ctx context.Context, d config.Delivery, rules Rules, b *bind.Binder, hosts []host.Host) *Router {
@@ -88,6 +92,7 @@ func (r *Router) Route(ev core.Event) {
 	for _, t := range targets {
 		log.Info("queued", "workspace", t.Workspace.ID, "summary", ev.Summary)
 		q := r.queue(t.Workspace.ID)
+		q.movedTo = "" // a workspace that gets events again is back
 		q.items = append(q.items, item{ev: ev, bd: t.Binding, isNew: t.New})
 		r.schedule(t.Workspace.ID, q, delay)
 	}
@@ -114,7 +119,8 @@ func (r *Router) Kick(id string) {
 // Move hands the undelivered batch of workspace from, which is gone, to
 // workspace to, which took over its watches and reminders, like an Orca
 // bot whose chat closed while an update waited for it. Without it, the
-// next flush would drop the batch as closed.
+// next flush would drop the batch as closed. The queue itself stays: a
+// flush of it may be running, or its timer may have fired already.
 func (r *Router) Move(from, to string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -125,13 +131,20 @@ func (r *Router) Move(from, to string) {
 	if q.timer != nil {
 		q.timer.Stop()
 	}
-	delete(r.queues, from)
-	if len(q.items) == 0 {
+	items := q.items
+	q.items, q.timer, q.retrying, q.movedTo = nil, nil, false, to
+	r.handOver(from, to, items)
+}
+
+// handOver queues items for workspace to, as a batch waiting to be retried.
+// Call with r.mu held.
+func (r *Router) handOver(from, to string, items []item) {
+	if len(items) == 0 {
 		return
 	}
-	slog.Info("queued batch moves", "from", from, "to", to, "events", len(q.items))
+	slog.Info("queued batch moves", "from", from, "to", to, "events", len(items))
 	t := r.queue(to)
-	t.items = append(t.items, q.items...)
+	t.items = append(t.items, items...)
 	t.retrying = true // so the agent turning ready sends it at once
 	r.schedule(to, t, r.delivery.UrgentDebounce.Duration)
 }
@@ -175,7 +188,11 @@ func (r *Router) schedule(id string, q *queue, delay time.Duration) {
 
 func (r *Router) flush(id string) {
 	r.mu.Lock()
-	q := r.queues[id]
+	q, ok := r.queues[id]
+	if !ok {
+		r.mu.Unlock()
+		return
+	}
 	items := q.items
 	q.items, q.timer = nil, nil
 	r.mu.Unlock()
@@ -214,6 +231,13 @@ func (r *Router) flush(id string) {
 			slog.Warn("delivery failed, retrying later", "workspace", id, "err", err, "retry", r.delivery.Retry.Duration)
 		}
 		r.mu.Lock()
+		if q.movedTo != "" {
+			// The workspace went while this flush ran, and Move gave its
+			// batch to another; these items follow it.
+			r.handOver(id, q.movedTo, items)
+			r.mu.Unlock()
+			return
+		}
 		q.items = append(items, q.items...)
 		q.retrying = true
 		if q.failing.IsZero() {

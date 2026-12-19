@@ -729,10 +729,13 @@ func (d *daemon) fallBack(hostName string, list []host.Workspace) {
 	for _, r := range d.sched.List("") {
 		note(r.Workspace)
 	}
-	// A fired one-shot reminder leaves nothing bound, only its batch.
+	// A fired one-shot reminder leaves nothing bound, only its batch. Only
+	// a grouped workspace's batch moves (see below).
 	if d.router != nil {
 		for id := range d.router.Queued() {
-			note(id)
+			if _, ok := d.group(id); ok {
+				note(id)
+			}
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(gone)) {
@@ -747,7 +750,11 @@ func (d *daemon) fallBack(hostName string, list []host.Workspace) {
 		d.dropCovered(id, to, listed)
 		d.binder.Move(id, ws)
 		d.sched.Move(id, to)
-		if d.router != nil {
+		// A bot chat's undelivered batch follows it to the bot, which holds
+		// no other copy: a group binds a subject once. A pane's batch is
+		// dropped, as before: a sibling pane may hold a copy of it, which the
+		// worktree's best agent, likely that sibling, would get twice.
+		if _, ok := d.group(id); ok && d.router != nil {
 			d.router.Move(id, to)
 		}
 		slog.Info("watch falls back", "from", id, "to", to)

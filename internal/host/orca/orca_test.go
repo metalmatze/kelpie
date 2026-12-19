@@ -718,7 +718,7 @@ func TestDeliverBot(t *testing.T) {
 		{name: "idle chat", ws: "orca:bot:b1/chat:s1", state: "idle", to: "--to orca_session_id:s1 --type handoff"},
 		{name: "working chat waits", ws: "orca:bot:b1/chat:s1", state: "working", want: host.ErrBusy},
 		{name: "closed chat", ws: "orca:bot:b1/chat:s9", state: "idle", want: errAny},
-		{name: "bot with an idle Home Chat", ws: "orca:bot:b1", state: "idle", chats: home, to: "--to bot:b1 --type handoff"},
+		{name: "bot with an idle Home Chat", ws: "orca:bot:b1", state: "idle", chats: home, to: "--to orca_session_id:s1 --type handoff"},
 		{name: "bot with a blocked Home Chat", ws: "orca:bot:b1", state: "blocked", chats: home, want: host.ErrBlocked},
 		{name: "bot whose Home Chat is closed", ws: "orca:bot:b1", state: "working", chats: `{"id":"s1","home":true,"closed":true}`, to: "--to bot:b1 --type handoff"},
 	} {
@@ -742,5 +742,80 @@ func TestDeliverBot(t *testing.T) {
 				t.Errorf("send args = %s", data)
 			}
 		})
+	}
+}
+
+// A bot's chat is ready on its own, and the bot once all its chats are; its
+// folder and the folder's panes never are, as they are not workspaces.
+func TestBotStateReady(t *testing.T) {
+	rows := func(second string) []worktree {
+		return []worktree{{WorktreeID: "folder:f1", Path: "/bots/rem", Bot: "Reminders", Agents: []agent{
+			{PaneKey: chatPane + "s1:leaf", State: "idle"}, {PaneKey: chatPane + "s2:leaf", State: second}}}}
+	}
+	o := &Orca{folderBots: map[string]string{"folder:f1": "b1"}}
+	var ev readyEvents
+	o.ready(rows("working"), &ev)
+	if want := []string{"orca:bot:b1/chat:s1"}; !slices.Equal(ev.ready, want) {
+		t.Fatalf("ready = %v; want %v", ev.ready, want)
+	}
+	ev.ready = nil
+	o.ready(rows("idle"), &ev)
+	slices.Sort(ev.ready)
+	if want := []string{"orca:bot:b1", "orca:bot:b1/chat:s2"}; !slices.Equal(ev.ready, want) {
+		t.Errorf("ready = %v; want %v", ev.ready, want)
+	}
+}
+
+// A chat whose bot Orca cannot list (bot list failing, or a bot of a paired
+// server) keeps the pane a chat had before bots were workspaces.
+func TestCallerBotChatUnlisted(t *testing.T) {
+	o, _ := fakeBots(t, botRows, "", "", "") // bot list answers invalid_argument
+	t.Setenv("ORCA_CLI_COMMAND", o.Bin)
+	t.Setenv("ORCA_WORKTREE_ID", "")
+	t.Setenv("ORCA_AGENT_SESSION_ID", "s1")
+	want := paneID("folder:f1", chatPane+"s1:leaf")
+	if got, ok := Caller(); !ok || got != want {
+		t.Errorf("Caller = %q, %v; want %q", got, ok, want)
+	}
+}
+
+// bot list naming no bot while ps shows a bot's folder, as an Orca still
+// starting might, fails the poll instead of ending every bot's watches.
+func TestWorkspacesEmptyBotList(t *testing.T) {
+	o, _ := fakeBots(t, botRows, `{"id":"b2","name":"remote","server":{"name":"altaria"}}`, "", "")
+	if _, err := o.Workspaces(context.Background()); err == nil {
+		t.Error("Workspaces with a bot folder and no local bot succeeded; want an error")
+	}
+}
+
+// A bot whose open Home Chat worktree ps does not list (yet) has no known
+// state; kelpie sends to that chat, and Orca takes it from there.
+func TestDeliverBotHomeNotListed(t *testing.T) {
+	for _, v := range callerVars {
+		t.Setenv(v, "")
+	}
+	o, log := fakeBots(t, `{"worktreeId":"r::/src","path":"/src"}`, botList, `{"id":"s7","home":true,"closed":false}`, `{"ok":true,"result":{"message":{"id":"msg_1"}}}`)
+	if err := o.Deliver(context.Background(), host.Workspace{Host: "orca", ID: "orca:bot:b1"}, "[kelpie] hello"); err != nil {
+		t.Fatalf("Deliver = %v", err)
+	}
+	if data, _ := os.ReadFile(log); !strings.Contains(string(data), "--to orca_session_id:s7 --type handoff") {
+		t.Errorf("send args = %s", data)
+	}
+}
+
+// A bot has no comment line or unread dot: Badge does nothing, and Notify
+// leaves the notification to another host.
+func TestBadgeNotifyBot(t *testing.T) {
+	o, log := fakeBots(t, botRows, botList, "", "")
+	o.Comment = true
+	ws := host.Workspace{Host: "orca", ID: "orca:bot:b1/chat:s1"}
+	if err := o.Badge(context.Background(), ws, host.Badge{Subjects: []string{"rel"}}); err != nil {
+		t.Errorf("Badge = %v", err)
+	}
+	if err := o.Notify(context.Background(), host.Notification{Workspace: ws, NeedsYou: true}); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("Notify = %v; want ErrUnsupported", err)
+	}
+	if data, _ := os.ReadFile(log + ".set"); len(data) > 0 {
+		t.Errorf("worktree set calls for a bot: %s", data)
 	}
 }

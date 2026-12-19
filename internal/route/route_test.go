@@ -206,3 +206,56 @@ func TestMoveQueuedBatch(t *testing.T) {
 		t.Errorf("still queued: %v", q)
 	}
 }
+
+// gateHost holds its first delivery until release is closed, then fails it
+// as busy; later deliveries succeed.
+type gateHost struct {
+	fakeHost
+	started, release chan struct{}
+	once             sync.Once
+}
+
+func (g *gateHost) Deliver(ctx context.Context, ws host.Workspace, text string) error {
+	first := false
+	g.once.Do(func() { first = true })
+	if first {
+		close(g.started)
+		<-g.release
+		return host.ErrBusy
+	}
+	return g.fakeHost.Deliver(ctx, ws, text)
+}
+
+// A batch whose delivery is under way when its workspace goes, and fails,
+// follows the batch to the workspace Move gave it to, instead of crashing
+// on the moved queue or retrying the gone workspace.
+func TestMoveDuringFlush(t *testing.T) {
+	st := state.NewMemory()
+	b := bind.New(st, false)
+	b.SetWorkspaces("fake", []host.Workspace{{Host: "fake", ID: "w1:p1"}})
+	g := &gateHost{fakeHost: fakeHost{got: make(chan struct{}, 10)}, started: make(chan struct{}), release: make(chan struct{})}
+	d := config.Delivery{
+		Debounce:       config.Duration{Duration: 200 * time.Millisecond},
+		UrgentDebounce: config.Duration{Duration: 20 * time.Millisecond},
+		Retry:          config.Duration{Duration: 50 * time.Millisecond},
+		Prefix:         "[kelpie]",
+	}
+	r := New(t.Context(), d, NewRules(config.Rules{}, nil), b, []host.Host{g})
+	e := ev("reminder.due", "", true)
+	e.Workspace = "w1:p1"
+	r.Route(e)
+	select {
+	case <-g.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no delivery started")
+	}
+	b.SetWorkspaces("fake", []host.Workspace{{Host: "fake", ID: "w2:p1"}})
+	r.Move("w1:p1", "w2:p1")
+	close(g.release)
+	wait(t, &g.fakeHost)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !slices.Equal(g.to, []string{"w2:p1"}) {
+		t.Errorf("delivered to %v; want w2:p1", g.to)
+	}
+}

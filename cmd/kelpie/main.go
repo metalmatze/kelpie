@@ -539,7 +539,10 @@ func (c *RemindersCmd) Run(ctx context.Context, g *Globals) error {
 }
 
 // sameOwner reports whether workspaces a and b are one, or one Orca bot and
-// its chats, which share their reminders.
+// its chats, which share their reminders. It mirrors orca.Orca.Group, the
+// only host.Group: the CLI has no daemon host to ask, and a bot's grouping
+// is in its workspace ID alone. A host that groups workspaces needs a case
+// here too.
 func sameOwner(a, b string) bool {
 	if a == b {
 		return true
