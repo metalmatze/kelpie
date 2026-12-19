@@ -800,8 +800,11 @@ func (o *Orca) send(ctx context.Context, to, typ, text string) error {
 // comment belongs to the worktree, so it shows what the worktree and all of
 // its panes watch, and a pane's badge is one part of it.
 func (o *Orca) Badge(ctx context.Context, ws host.Workspace, b host.Badge) error {
-	if _, ok := Bot(ws.ID); !o.Comment || ok {
-		return nil // a bot's folder has no comment line worth taking
+	if !o.Comment {
+		return nil
+	}
+	if _, ok := Bot(ws.ID); ok {
+		return nil // a bot is no worktree: it has no card in the sidebar
 	}
 	o.mu.Lock()
 	if o.badges == nil {
@@ -1002,8 +1005,11 @@ func (o *Orca) save() {
 // sidebar dot Orca uses to ask for attention. Orca has no notification
 // with a title and body, so another host shows the text.
 func (o *Orca) Notify(ctx context.Context, n host.Notification) error {
-	if _, ok := Bot(n.Workspace.ID); !n.NeedsYou || n.Workspace.Host != o.Name() || ok {
+	if !n.NeedsYou || n.Workspace.Host != o.Name() {
 		return errors.ErrUnsupported
+	}
+	if _, ok := Bot(n.Workspace.ID); ok {
+		return errors.ErrUnsupported // no worktree card to mark unread
 	}
 	if err := o.run(ctx, nil, "worktree", "set", "--worktree", "id:"+worktreeOf(n.Workspace.ID), "--unread"); err != nil {
 		return err

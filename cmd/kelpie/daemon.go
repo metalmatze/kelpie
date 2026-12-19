@@ -654,17 +654,16 @@ func (d *daemon) Unwatch(_ context.Context, req control.WatchRequest) error {
 
 func (d *daemon) Status(context.Context) control.Status {
 	st := control.Status{Watches: d.binder.AllBindings(), Reminders: d.sched.List(""), Queued: d.router.Queued(), Groups: map[string]string{}}
-	ids := []string{}
-	for _, ws := range d.binder.Workspaces() {
-		ids = append(ids, ws.ID)
-	}
-	for _, r := range st.Reminders {
-		ids = append(ids, r.Workspace)
-	}
-	for _, id := range ids {
+	add := func(id string) {
 		if g, ok := d.group(id); ok {
 			st.Groups[id] = g
 		}
+	}
+	for _, ws := range d.binder.Workspaces() {
+		add(ws.ID)
+	}
+	for _, r := range st.Reminders {
+		add(r.Workspace)
 	}
 	return st
 }
