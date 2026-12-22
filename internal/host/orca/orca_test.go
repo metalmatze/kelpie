@@ -606,7 +606,7 @@ func TestPaneAgentLeaves(t *testing.T) {
 
 // A bot's folder, "folder:f1", lists one chat, s1, besides a plain worktree.
 const (
-	botRows = `{"worktreeId":"folder:f1","path":"/bots/rem","bot":"Reminders","agents":[{"paneKey":"structured-agent-session-s1:leaf","state":"idle"}]},` +
+	botRows = `{"worktreeId":"folder:f1","path":"/bots/rem","bot":"Reminders","botHome":true,"agents":[{"paneKey":"structured-agent-session-s1:leaf","state":"idle"}]},` +
 		`{"worktreeId":"r::/src","path":"/src"}`
 	botList = `{"id":"b1","name":"Reminders"},{"id":"b2","name":"remote","server":{"name":"altaria"}}`
 )
@@ -689,6 +689,46 @@ func TestFallbackBot(t *testing.T) {
 	}
 }
 
+// A bot's worker worktrees carry its name too, but only its folder has
+// botHome. They stay worktrees, so watches bound to them or their panes keep
+// going there instead of moving to the bot, and a watch from one binds there.
+func TestWorkspacesBotWorkers(t *testing.T) {
+	rows := `{"worktreeId":"folder:f1","path":"/bots/k8s","bot":"k8s","botHome":true,"workspaceKind":"folder-workspace","agents":[{"paneKey":"structured-agent-session-s1:leaf","state":"idle"}]},` +
+		`{"worktreeId":"r::/w/melusine","path":"/w/melusine","bot":"k8s","botHome":null,"workspaceKind":"git","agents":[{"paneKey":"t1:leaf","state":"idle"}]},` +
+		`{"worktreeId":"r::/w/bristleworm","path":"/w/bristleworm","bot":"k8s","botHome":null,"workspaceKind":"git","agents":[{"paneKey":"t2:leaf","state":"idle"}]}`
+	o, _ := fakeBots(t, rows, `{"id":"b1","name":"k8s"}`, "", "")
+	list, err := o.Workspaces(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, ws := range list {
+		ids = append(ids, ws.ID)
+	}
+	for _, id := range []string{"orca:bot:b1", "orca:bot:b1/chat:s1", "orca:r::/w/melusine", "orca:r::/w/bristleworm"} {
+		if !slices.Contains(ids, id) {
+			t.Errorf("listed %v; want %s among them", ids, id)
+		}
+	}
+	for id, want := range map[string]string{
+		paneID("r::/w/melusine", "t1:leaf"):    "orca:r::/w/melusine",
+		paneID("r::/w/bristleworm", "t2:leaf"): "orca:r::/w/bristleworm",
+		"orca:r::/w/melusine":                  "",
+		"orca:folder:f1":                       "orca:bot:b1",
+	} {
+		if got, ok := o.Fallback(id); got != want || ok != (want != "") {
+			t.Errorf("Fallback(%s) = %q, %v; want %q", id, got, ok, want)
+		}
+	}
+	t.Setenv("ORCA_CLI_COMMAND", o.Bin)
+	t.Setenv("ORCA_WORKTREE_ID", "r::/w/melusine")
+	t.Setenv("ORCA_TERMINAL_HANDLE", "t1")
+	t.Setenv("ORCA_AGENT_SESSION_ID", "")
+	if got, ok := Caller(); !ok || strings.HasPrefix(got, botPrefix) {
+		t.Errorf("Caller in a worker worktree = %q, %v; want the worktree or its pane", got, ok)
+	}
+}
+
 // A chat of a bot names its bot's chat as the caller.
 func TestCallerBotChat(t *testing.T) {
 	o, _ := fakeBots(t, botRows, botList, "", "")
@@ -708,7 +748,7 @@ func TestDeliverBot(t *testing.T) {
 	}
 	const ok = `{"ok":true,"result":{"message":{"id":"msg_1"}}}`
 	rows := func(state string) string {
-		return `{"worktreeId":"folder:f1","path":"/bots/rem","bot":"Reminders","agents":[{"paneKey":"structured-agent-session-s1:leaf","state":"` + state + `"}]}`
+		return `{"worktreeId":"folder:f1","path":"/bots/rem","bot":"Reminders","botHome":true,"agents":[{"paneKey":"structured-agent-session-s1:leaf","state":"` + state + `"}]}`
 	}
 	home := `{"id":"s1","home":true,"closed":false}`
 	for _, tc := range []struct {

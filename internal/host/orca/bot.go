@@ -88,7 +88,7 @@ func botFolders(rows []worktree, bots []bot) map[string]string {
 	}
 	folders := map[string]string{}
 	for _, w := range rows {
-		if id, ok := ids[w.Bot]; ok && w.Bot != "" {
+		if id, ok := ids[w.homeBot()]; ok && w.homeBot() != "" {
 			folders[w.WorktreeID] = id
 		}
 	}
@@ -111,7 +111,7 @@ func (o *Orca) botWorkspaces(ctx context.Context, rows []worktree) ([]host.Works
 	// here or on a paired server, is an Orca not done starting, or one that
 	// stopped knowing bot list; either way listing no bots would end their
 	// watches.
-	if len(bots) == 0 && slices.ContainsFunc(rows, func(w worktree) bool { return w.Bot != "" }) {
+	if len(bots) == 0 && slices.ContainsFunc(rows, func(w worktree) bool { return w.homeBot() != "" }) {
 		return nil, nil, cmp.Or(err, errors.New("orca bot list names no bot, but worktree ps shows a bot's folder"))
 	}
 	bots = local(bots)

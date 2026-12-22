@@ -142,7 +142,7 @@ func Caller() (string, bool) {
 	}
 	cwd, _ := os.Getwd()
 	if w, key, ok := callerWorktree(rows, session, cwd); ok {
-		if w.Bot != "" {
+		if w.homeBot() != "" {
 			if id, ok := (&Orca{}).botChat(ctx, rows, w, session); ok {
 				return id, true
 			}
@@ -205,7 +205,20 @@ type worktree struct {
 	IsArchived bool    `json:"isArchived"`
 	Comment    string  `json:"comment"`
 	Agents     []agent `json:"agents"`
-	Bot        string  `json:"bot"` // the name of the bot whose folder this is
+	// Bot names the bot of the row. Orca sets it on the bot's own folder,
+	// where BotHome is true, and also on worktrees the bot made for its
+	// workers, which keep their own watches; homeBot tells them apart.
+	Bot     string `json:"bot"`
+	BotHome bool   `json:"botHome"`
+}
+
+// homeBot is the name of the bot whose folder w is, or "" for any other
+// worktree, a bot's worker worktree included.
+func (w worktree) homeBot() string {
+	if w.BotHome {
+		return w.Bot
+	}
+	return ""
 }
 
 type agent struct {
