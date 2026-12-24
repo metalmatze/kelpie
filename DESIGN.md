@@ -627,13 +627,14 @@ A command rather than documented steps because neither supervisor sees the login
 
 ## Integration binaries
 
-Each integration is its own binary in `cmd/` (`cmd/kelpie-github` and `cmd/kelpie-linear`), registered in the config and talking to kelpie only through its command line and stdout. They stay in this repo for now and can move to their own repos when one needs its own releases or owners. Steps 1, 2 and 4 of the order below are built: the generic parts in kelpie (`internal/provider` runs the subcommands, `internal/config/provider.go` reads `describe`), `kelpie-linear` and `kelpie-github`. kelpie itself holds no integration's sources, targets or logins anymore.
+Each integration is its own binary in `cmd/` (`cmd/kelpie-github`, `cmd/kelpie-linear`, and `cmd/kelpie-jira`), registered in the config and talking to kelpie only through its command line and stdout. They stay in this repo for now and can move to their own repos when one needs its own releases or owners. Steps 1, 2 and 4 of the order below are built: the generic parts in kelpie (`internal/provider` runs the subcommands, `internal/config/provider.go` reads `describe`), `kelpie-linear`, `kelpie-github`, and `kelpie-jira`. kelpie itself holds no integration's sources, targets or logins anymore.
 
 **Why.** There were five integrations; once kelpie is open source, there will be many more. Each one added Go in several places: a `kelpie watch <provider>` subcommand, target parsing in `internal/core/subject.go`, sometimes a binder (Linear's branch match in `internal/bind`) and an auth `Integration`. Merging all of them that way and refactoring later costs more with each one that lands. Alertmanager took every receiver in-tree and later stopped accepting new ones; Prometheus added `file_sd` and `http_sd` so service discovery could live out of tree. kelpie defines the boundary while it is small.
 
-**The rule: process boundary only.** A provider binary imports nothing from `internal/` (`go list -deps ./cmd/kelpie-github ./cmd/kelpie-linear` shows none). Go refuses `internal/` imports from another module, so a binary that used `internal/core` could not move out without a rewrite. Shared shapes (subject, source entry) are JSON and YAML on stdout; a binary that wants Go types for them copies them or uses a small public `pkg/`.
+**The rule: process boundary only.** A provider binary imports nothing from `internal/` (`go list -deps ./cmd/kelpie-github ./cmd/kelpie-linear ./cmd/kelpie-jira` shows none). Go refuses `internal/` imports from another module, so a binary that used `internal/core` could not move out without a rewrite. Shared shapes (subject, source entry) are JSON and YAML on stdout; a binary that wants Go types for them copies them or uses a small public `pkg/`.
 
 **Subcommands.** kelpie appends each to the registered command.
+
 - `describe` prints what kelpie needs to run the integration, in the existing source schema. The YAML is embedded in the binary (`cmd/kelpie-github/describe.yaml`, `cmd/kelpie-linear/describe.yaml`), so it cannot drift from the code that parses targets; a test checks that whatever its target patterns claim, `subject` accepts. Linear's claim exactly what it parses; GitHub's leave out a bare org name, which any provider's ID could be, so an org needs `kelpie watch github <org>`.
 
   ```yaml
@@ -655,6 +656,7 @@ Each integration is its own binary in `cmd/` (`cmd/kelpie-github` and `cmd/kelpi
     - '^(?i:linear:)?[A-Za-z][A-Za-z0-9]*-\d+$'
   me: [me]                   # GitHub's: appended to the command, prints whom its sources act as
   ```
+
 - `subject <args>` turns watch targets into subjects, one per line, or exits 1 with the reason for refusing on stderr. Every line must be a subject; kelpie refuses the output otherwise. `kelpie watch <provider> <args>` runs it in the agent's shell, so it sees the agent's cwd and environment. This is the part that needs code: `kelpie watch github` with no target runs `gh repo view`, and an owner needs `gh api users/<owner>` to tell an org from a user.
 - `verify` (as `credential.verify` names it) reads the token on stdin and prints who it belongs to, for `kelpie auth login` and `kelpie auth status`. kelpie redacts the token from whatever the provider prints on failure.
 - `me` (as `me` names it) prints whom the provider's sources act as, `gh api user` for GitHub. The daemon runs it once at start and adds the answer to what `"@me"` in `rules.ignore_actors` matches, so the agent does not hear about its own pushes and comments. A provider whose sources mark the person's own changes `"@me"` themselves, as Linear's `isMe` allows, needs none. A `me` that fails is logged; the daemon runs on and forwards that provider's own changes too.
@@ -680,6 +682,7 @@ providers:
 Every command that needs providers (the daemon, `config show`, `source test`, `auth`, and `watch`, `unwatch` and `remind --subject` when they route a target) runs each provider's `describe` when it starts. Its sources layer under the user's config, so a config entry with the same name overrides a provider's source, with a warning. A name two providers share stays with the first. `kelpie config show` comments each provider with what it contributed and each source with the provider it came from, and lists skipped providers among its warnings. A provider whose `describe` fails is logged and skipped, not fatal. `kelpie watch <provider> …` and `unwatch <provider> …` are generic and replaced the per-provider kong subcommands, `watch github` and `unwatch github` last.
 
 **Order.**
+
 1. The generic parts in kelpie: `providers:`, `describe` loading and layering, the generic `watch`/`unwatch`, branch and target patterns, and a `verify` command for credentials. (Done.)
 2. `kelpie-linear`: the most self-contained integration, and new, so the fewest people depend on its current form. Linear's Go in `subject.go`, `bind.go` and `auth` went away. (Done.)
 3. New integrations, Kubernetes the first, start as providers.
@@ -688,6 +691,7 @@ Every command that needs providers (the daemon, `config show`, `source test`, `a
 **Install.** `go install ./cmd/...` builds all binaries together; each machine lists the ones it uses under `providers:`. An existing config file needs `github: {command: [kelpie-github]}` added under `providers:`, or the daemon starts with no GitHub sources; `kelpie config show` then lists none. The flake has only a dev shell so far; a package for the binaries needs a `vendorHash`, computed where nix runs.
 
 **Not chosen.**
+
 - *Every integration built in, refactor later:* the Go per integration grows with each one, see Why.
 - *Integrations as YAML files only*, with target parsing as a regex: cheaper, but a regex cannot run `gh repo view` or ask GitHub whether an owner is an org, and a YAML file cannot be released and versioned on its own.
 - *The binary polls (`observe`)* and prints observations: every provider would then need its own loop, timeouts and error reporting, which the `cli` adapter already has. It stays possible as a later subcommand for a provider whose data is a stream, not a poll, once `cli-watch` exists.
@@ -695,6 +699,7 @@ Every command that needs providers (the daemon, `config show`, `source test`, `a
 - *`verify` as any command* rather than arguments to the provider's: Linear's check needs the response parsed, which a bare `curl` cannot do, and a provider binary already exists to do it.
 
 **Open.**
+
 - Two GitHub details stay in kelpie as generic mechanisms: the `cli` adapter's `conditional: true` speaks `gh api --include` (If-Modified-Since and X-Poll-Interval), and hosts read a checkout's GitHub remotes into `Repos` for the PR branch binder. Each would need a protocol of its own to move into a provider.
 - The herdr plugin's link patterns are static TOML, so its Linear pattern stays in `herdr-plugin.toml` even when the provider is not registered; the click then reports that no provider claims the link.
 
@@ -704,6 +709,7 @@ Every command that needs providers (the daemon, `config show`, `source test`, `a
 cmd/kelpie/           CLI + daemon entrypoint (kong)
 cmd/kelpie-github/    the GitHub provider: describe.yaml (sources, defs, target patterns), subject, me
 cmd/kelpie-linear/    the Linear provider: describe.yaml (sources, credential, branch and target patterns), subject, verify
+cmd/kelpie-jira/      the Jira provider: describe.yaml (sources, defs, branch and target patterns), subject, me
 internal/core/        Subject, Observation, Event, Binding, Adapter, subject and branch patterns
 internal/provider/    runs a provider's describe, subject, verify and me, with timeouts and stdin closed
 internal/host/        Host interface; herdr/ and orca/ adapters (CLI, herdr socket events)

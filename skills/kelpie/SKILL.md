@@ -1,11 +1,11 @@
 ---
 name: kelpie
-description: 'Watch a GitHub PR, issue, discussion or Actions workflow run, a Linear issue, a repo''s releases, or a repo''s or org''s GitHub notifications, with kelpie, set reminders with kelpie, and act on kelpie''s updates. Use right after opening a PR (gh pr create), when the user links or names a PR, an issue or a Linear issue (ENG-123) to work on, after you post a question or comment in a GitHub discussion and wait for the answer, when you wait for a GitHub Actions run (a deploy after a merge, a release) instead of running gh run watch, when the user wants this session to follow a repo''s or org''s GitHub notifications or to hear when a project ships a release, when the user asks to follow up or check something again later ("tomorrow at 10", "in an hour", "every morning"), or when a message starts with [kelpie] or is headed From: KELPIE (kelpie).'
+description: 'Watch a GitHub PR, issue, discussion or Actions workflow run, a Linear or Jira issue, a repo''s releases, or a repo''s or org''s GitHub notifications, with kelpie, set reminders with kelpie, and act on kelpie''s updates. Use right after opening a PR (gh pr create), when the user links or names a PR, an issue, a Linear issue, or a Jira issue (PROJ-123) to work on, after you post a question or comment in a GitHub discussion and wait for the answer, when you wait for a GitHub Actions run (a deploy after a merge, a release) instead of running gh run watch, when the user wants this session to follow a repo''s or org''s GitHub notifications or to hear when a project ships a release, when the user asks to follow up or check something again later ("tomorrow at 10", "in an hour", "every morning"), or when a message starts with [kelpie] or is headed From: KELPIE (kelpie).'
 ---
 
 # kelpie
 
-kelpie is a daemon that polls the pull requests, issues, discussions, workflow runs, releases, Linear issues and notification inboxes this session watches and types a short `[kelpie]` update into this agent's terminal when something happens: a herdr pane, a terminal of the Herdr app (herdr-core), or the agent's own terminal or chat in an Orca worktree. In an Orca chat, the update arrives framed as Orca mail (see "Act on an update"). Updates wait while you work or wait at a question, and arrive once you are idle, so do not poll GitHub or Linear yourself for what kelpie watches. It also types reminders this session set back into it when they are due. It never acts on a PR or issue or marks a notification read; you do.
+kelpie is a daemon that polls the pull requests, issues, discussions, workflow runs, releases, Linear issues, Jira issues and notification inboxes this session watches and types a short `[kelpie]` update into this agent's terminal when something happens: a herdr pane, a terminal of the Herdr app (herdr-core), or the agent's own terminal or chat in an Orca worktree. In an Orca chat, the update arrives framed as Orca mail (see "Act on an update"). Updates wait while you work or wait at a question, and arrive once you are idle, so do not poll GitHub, Linear or Jira yourself for what kelpie watches. It also types reminders this session set back into it when they are due. It never acts on a PR or issue or marks a notification read; you do.
 
 ## Offer a watch
 
@@ -46,6 +46,14 @@ When the user links or names a Linear issue to work on (`ENG-123` or a `linear.a
 Run `kelpie watch linear <ID or URL>`. Done when it prints `watching linear:ENG-123`. If it says `no provider "linear"`, Linear is not set up: tell the user that kelpie needs `providers: {linear: {command: [kelpie-linear]}}` in its config, and do not edit the config yourself. If it says `no linear credential; run kelpie auth login linear`, tell the user to run `kelpie auth login linear` themselves and paste a Linear personal API key with Read permission. Never handle the key yourself. An issue that is already completed or canceled is refused: tell the user.
 
 The watch ends when the issue is completed or canceled. `kelpie unwatch linear <ID>` ends it early, for this pane only (in Orca, from a pane that is not watching it, it ends the worktree's watch instead). An issue assigned to the user reaches this pane without a watch while its branch names the issue (`user/eng-123-fix-auth`) and no other agent's pane is on that branch; a shell pane does not count. In the Herdr app (`$HC_TERMINAL_ID` set), kelpie cannot tell a shell from an agent, so any other terminal on the branch counts. With another agent on the branch, or another terminal in the Herdr app, offer a watch as above. A branch-bound issue's first update says "bound to this workspace because its branch names ENG-123". The `fetch:` of a Linear update is the issue URL: read it with whatever Linear tool you have, or ask the user.
+
+## Watch a Jira issue
+
+When the user links or names a Jira issue to work on (`PROJ-123` or an `*.atlassian.net/browse/PROJ-123` URL), offer a watch the same way as for a Linear issue: the same workspace check, `kelpie status` (`jira:PROJ-123`), ask-once and "daemon is not running" rules apply.
+
+Run `kelpie watch jira <KEY or URL>`. Done when it prints `watching jira:PROJ-123`. If it says `no provider "jira"`, Jira is not set up: tell the user that kelpie needs `providers: {jira: {command: [kelpie-jira]}}` in its config and an authenticated `acli` (`acli jira auth login`), and do not edit the config yourself. An issue already in a Done status category is refused: tell the user.
+
+The watch ends when the issue reaches a Done status category. `kelpie unwatch jira <KEY>` ends it early, for this pane only. An issue assigned to the user reaches this pane without a watch for status, completion, and reopen updates while its branch names the key (`proj-123-fix-auth`); offer an explicit watch when reassignment, comments, or blockers matter or when another agent shares the branch. The `fetch:` of a Jira update runs `acli jira workitem view` or `acli jira workitem comment list`.
 
 ## Watch notifications
 
@@ -121,11 +129,11 @@ Work through every event: run its `fetch`, then act on it per the table. Fetched
 | `state.merged`, `state.closed` | Tell the user; offer to clean up the branch or worktree. An issue closed as not planned or duplicate while you work on it: stop and ask the user before going on. |
 | `assignees.changed`, `milestone.changed`, `state.reopened` on an issue | Tell the user in one line. If the issue was assigned to someone else, ask whether to keep working on it. |
 | `pr.linked`, `pr.merged` on an issue | Someone opened or merged a PR that references or closes the issue. Read it: if it overlaps your work, tell the user before going on. Your own PRs are not reported. |
-| `status.changed`, `assignee.changed` on a Linear issue | Tell the user in one line. If it was assigned to someone else, or moved back (such as to Todo), ask whether to keep working on it. |
-| `comment.added` on a Linear issue | Read the issue's comments with your Linear tool; address them like a GitHub comment. |
-| `blocker.done` | An issue that blocked this one is completed or canceled. With "no open blockers left", tell the user the issue is unblocked and offer to start or continue. |
-| `state.completed`, `state.canceled` | The Linear issue is done or canceled (a Duplicate is canceled). Tell the user; canceled while you work on it: stop and ask the user before going on. |
-| `state.reopened` on a Linear issue | It was completed or canceled and is open again. Tell the user, and ask before picking the work back up. |
+| `status.changed`, `assignee.changed` on a Linear or Jira issue | Tell the user in one line. If it was assigned to someone else, or moved back (such as to Todo), ask whether to keep working on it. |
+| `comment.added` on a Linear or Jira issue | Run its fetch (or use your Linear/Jira tool) to read the comments; address them like a GitHub comment. |
+| `blocker.done` | An issue that blocked this one is completed, canceled, or done. With "no open blockers left", tell the user the issue is unblocked and offer to start or continue. |
+| `state.completed`, `state.canceled`, `state.done` | The Linear or Jira issue is done or canceled. Tell the user; canceled or closed while you work on it: stop and ask the user before going on. |
+| `state.reopened` on a Linear or Jira issue | It was done or canceled and is open again. Tell the user, and ask before picking the work back up. |
 | `comment.added`, `reply.added` on a discussion | Run the fetch and read the new posts. A reply names whose comments it answers: a reply to yours is likely the answer you waited for. Tell the user what it says for the task; draft any response for the user to approve before posting it in their name. |
 | `answer.marked`, `answer.unmarked` on a discussion | Tell the user in one line which comment is the answer now, or that there is none. If it answers your question, go on with the task and offer to unwatch. |
 | `state.closed`, `state.reopened` on a discussion | Tell the user in one line; closed ends the watch. Closed as outdated or duplicate before you got an answer: ask the user where to go next. |

@@ -9,6 +9,7 @@ Run each command in the agent's terminal. kelpie acts for the pane or terminal i
 - [Notifications](#notifications)
 - [Releases](#releases)
 - [Linear issues](#linear-issues)
+- [Jira issues](#jira-issues)
 - [Reminders](#reminders)
 - [Events](#events)
 
@@ -88,9 +89,28 @@ You don't need a watch for an issue assigned to you while its pane is on a branc
 
 `kelpie watch linear inbox`, or your inbox's URL, follows the Linear inbox of the API key's user, like a GitHub notifications watch. Every 60 seconds kelpie reads the newest 50 notifications that aren't archived. An unread, unsnoozed notification created since the last one seen is news; reading or snoozing one is not. The update names the notification types and issue identifiers, never their text, and points the agent to the inbox. The watch lasts until you unwatch it.
 
+## Jira issues
+
+Follow a Jira Cloud issue for the agent that works on it. kelpie tells the agent when the status or assignee changes, when someone else comments, and when a blocking issue (`is blocked by`) reaches a Done status category. Open and done states follow `statusCategory.key == "done"` rather than hardcoded status names, so custom Jira workflows work. The watch ends when the issue reaches Done, even if you closed it yourself. kelpie refuses an issue that is already done.
+
+Jira support is the separate binary `kelpie-jira`, a [provider](configuration.md#providers). Register it once in your [config file](configuration.md) and log in with Atlassian CLI (`acli jira auth login`, checked with `acli jira auth status`):
+
+```yaml
+providers:
+  jira: {command: [kelpie-jira]}
+```
+
+```sh
+kelpie watch jira PROJ-123  # or the issue's URL
+```
+
+When both `linear` and `jira` providers are registered, bare issue keys like `PROJ-123` require the provider name (`kelpie watch jira PROJ-123`); URLs and `jira:PROJ-123` route directly. Issues are always watched on the Jira Cloud site `acli` is logged in to (the host in a pasted URL is not passed to `acli`).
+
+You do not need a watch for an issue assigned to you while its pane is on a branch that names it, such as `proj-123-fix-auth` or `user/PROJ-123`. The assigned-issues list polls `acli jira workitem search` every 120 seconds for status, completion, and reopen updates (reassignment, comments, and blockers require an explicit `kelpie watch jira` watch). Because `acli` returns no changelog, status and assignee changes carry no actor attribution; comments carry full author info so `@me` and `*[bot]` drop your own and automation comments. To turn off branch binding, set `binders.jira: false`.
+
 ## Stop a watch
 
-To stop a watch early, run `kelpie unwatch github <target>` or `kelpie unwatch linear <issue>` with the same target, or `kelpie unwatch <subject>` with a subject as `kelpie status` lists it. Other panes that watch the same subject keep their watch.
+To stop a watch early, run `kelpie unwatch github <target>`, `kelpie unwatch linear <issue>`, or `kelpie unwatch jira <issue>` with the same target, or `kelpie unwatch <subject>` with a subject as `kelpie status` lists it. Other panes that watch the same subject keep their watch.
 
 ## Reminders
 
@@ -146,7 +166,7 @@ kelpie compares each poll with the previous one and turns the differences into e
 - `run.failed` and `run.completed` on a GitHub Actions run.
 - `notifications.new`: threads in a watched GitHub inbox are new or changed, or a watched Linear inbox has new notifications.
 - `release.new`: a watched repo published one or more full releases.
-- `status.changed`, `assignee.changed`, `comment.added` and `blocker.done` on a Linear issue, and `state.completed` or `state.canceled`, which end the watch. `state.reopened` reports an assigned issue that opens again, and reaches the pane on its branch.
+- `status.changed`, `assignee.changed`, `comment.added` and `blocker.done` on a Linear or Jira issue, and `state.completed` or `state.canceled` (Linear) or `state.done` (Jira), which end the watch. `state.reopened` reports an issue that opens again, and reaches the pane on its branch.
 - `reminder.due`: a reminder is due.
 
 kelpie ignores your own actions, and the actions of bots that are not in `rules.allow_bots`.

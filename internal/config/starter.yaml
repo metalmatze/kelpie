@@ -13,10 +13,11 @@
 
 # Integrations in their own binaries, by the command to run: kelpie runs
 # only the ones listed here, never other kelpie-* it finds. GitHub uses gh's
-# own login; Linear needs `kelpie auth login linear`.
+# login, Jira uses acli's login, and Linear needs `kelpie auth login linear`.
 providers:
   github: {command: [kelpie-github]}
   # linear: {command: [kelpie-linear]}
+  # jira: {command: [kelpie-jira]}
 
 # hosts:
 #   herdr:
