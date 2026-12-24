@@ -73,6 +73,17 @@ type Status struct {
 	Watches   []core.Binding  `json:"watches"`
 	Reminders []core.Reminder `json:"reminders,omitzero"`
 	Queued    map[string]int  `json:"queued,omitzero"` // undelivered events per workspace
+	// Groups names the group of each known workspace that is in one, like
+	// an Orca bot's chats, which share their watches and reminders.
+	Groups map[string]string `json:"groups,omitzero"`
+}
+
+// Owner is the workspace or group that owns what workspace id watches.
+func (s Status) Owner(id string) string {
+	if g, ok := s.Groups[id]; ok {
+		return g
+	}
+	return id
 }
 
 // RemindRequest carries either Due (one-shot) or Cron.

@@ -26,7 +26,11 @@ type Binder struct {
 	// agent pane's worktree, from the ID alone (see host.Parent). Nil when
 	// no host nests its workspaces.
 	Parent func(id string) (string, bool)
-	now    func() time.Time
+	// Group names the group of workspace id, like the chats of an Orca bot
+	// and the bot, which hold one binding of a subject (see host.Group). Nil
+	// when no host groups its workspaces.
+	Group func(id string) (string, bool)
+	now   func() time.Time
 
 	mu         sync.Mutex
 	workspaces map[string]host.Workspace
@@ -307,38 +311,49 @@ func (b *Binder) Unbind(s core.Subject, workspace string) { b.state.DeleteBindin
 // both: both bound, the parent's best agent, most likely that child's,
 // would get every update twice. So a parent leaves s to a listed child that
 // watches it, and a child takes over its parent's binding, a branch binding
-// or a watch made before the child was a workspace, and keeps its time.
-// Watching again keeps the original time.
+// or a watch made before the child was a workspace, and keeps its time. A
+// member of a group, like a bot's chat or the bot, takes over the group's
+// binding instead, wherever in the group it is, so the updates go where
+// the watch was asked for. Watching again keeps the original time.
 func (b *Binder) Watch(s core.Subject, id string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	group, grouped := b.group(id)
 	// Several watching children: the first by workspace ID, the order
 	// childrenWatching keeps, so the same request lands on the same pane.
-	if children := b.childrenWatching(s, id); len(children) > 0 {
+	if children := b.childrenWatching(s, id); len(children) > 0 && !grouped {
 		slog.Info("watch stays with the pane", "subject", s, "workspace", id, "pane", children[0])
 		id = children[0]
 	}
 	from, _ := b.parent(id)
 	since := b.now()
-	if old, ok := b.state.Binding(s, from); ok {
-		since = old.Since
+	var takeover []string
+	for _, bd := range b.state.Bindings(s) {
+		if bd.Workspace == id {
+			continue
+		}
+		if g, ok := b.group(bd.Workspace); bd.Workspace == from || grouped && ok && g == group {
+			takeover = append(takeover, bd.Workspace)
+			if bd.Since.Before(since) {
+				since = bd.Since
+			}
+		}
 	}
 	if _, ok := b.state.Binding(s, id); !ok {
 		b.state.SetBinding(core.Binding{Subject: s, Workspace: id, Via: "explicit", Since: since})
 	}
 	// After the SetBinding: ending the last binding of a subject forgets
 	// its snapshots.
-	if from != "" && from != id {
-		if _, ok := b.state.Binding(s, from); ok {
-			b.state.DeleteBinding(s, from)
-			slog.Info("watch moved to pane", "subject", s, "from", from, "to", id)
-		}
+	for _, w := range takeover {
+		b.state.DeleteBinding(s, w)
+		slog.Info("watch moved", "subject", s, "from", w, "to", id)
 	}
 	return id
 }
 
 // Unwatch ends the binding of s that a request from workspace id means and
-// returns the workspace it was on: id's own. Else, from a child, its
+// returns the workspace it was on: id's own. Else, from a member of a
+// group, the group's, whichever member holds it. Else, from a child, its
 // parent's: a watch made before the child was a workspace, or one that fell
 // back. Else, from a parent, like a shell tab in an Orca worktree, the one
 // listed child that watches s, which a watch from the parent names as the
@@ -359,6 +374,13 @@ func (b *Binder) Unwatch(s core.Subject, id string) (string, error) {
 func (b *Binder) unwatchTarget(s core.Subject, id string) (string, error) {
 	if _, ok := b.state.Binding(s, id); ok {
 		return id, nil
+	}
+	if group, ok := b.group(id); ok {
+		for _, bd := range b.state.Bindings(s) {
+			if g, ok := b.group(bd.Workspace); ok && g == group {
+				return bd.Workspace, nil
+			}
+		}
 	}
 	if from, ok := b.parent(id); ok {
 		if _, ok := b.state.Binding(s, from); ok {
@@ -389,6 +411,14 @@ func (b *Binder) childrenWatching(s core.Subject, id string) []string {
 		}
 	}
 	return out
+}
+
+// group is b.Group, or none without it.
+func (b *Binder) group(id string) (string, bool) {
+	if b.Group == nil {
+		return "", false
+	}
+	return b.Group(id)
 }
 
 // parent is b.Parent, or none without it.

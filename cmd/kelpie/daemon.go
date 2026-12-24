@@ -133,6 +133,7 @@ func (c *DaemonCmd) Run(ctx context.Context, g *Globals) error {
 		shown:    map[string]string{},
 	}
 	d.binder.Parent = d.parent
+	d.binder.Group = d.group
 	if err := d.initHosts(cfg, c.DryRun); err != nil {
 		return err
 	}
@@ -617,7 +618,19 @@ func (d *daemon) Unwatch(_ context.Context, req control.WatchRequest) error {
 }
 
 func (d *daemon) Status(context.Context) control.Status {
-	return control.Status{Watches: d.binder.AllBindings(), Reminders: d.sched.List(""), Queued: d.router.Queued()}
+	st := control.Status{Watches: d.binder.AllBindings(), Reminders: d.sched.List(""), Queued: d.router.Queued(), Groups: map[string]string{}}
+	add := func(id string) {
+		if g, ok := d.group(id); ok {
+			st.Groups[id] = g
+		}
+	}
+	for _, ws := range d.binder.Workspaces() {
+		add(ws.ID)
+	}
+	for _, r := range st.Reminders {
+		add(r.Workspace)
+	}
+	return st
 }
 
 // refreshWorkspaces asks every host for its full list, for startup and for a
@@ -636,6 +649,11 @@ func (d *daemon) refreshWorkspaces() {
 // Resync logs the pane list only when it changed: the polling fallback
 // resyncs every few seconds.
 func (d *daemon) Resync(hostName string, list []host.Workspace) {
+	listed := map[string]bool{}
+	for _, ws := range list {
+		listed[ws.ID] = true
+	}
+	d.moveBatches(hostName, func(id string) bool { return listed[id] })
 	d.binder.SetWorkspaces(hostName, list)
 	d.fallBack(hostName)
 	d.sched.Prune(d.alive(hostName))
@@ -690,6 +708,40 @@ func (d *daemon) fallBack(hostName string) {
 	}
 }
 
+// moveBatches hands the undelivered batch of a closed bot chat to the bot,
+// its parent, when listed (fn reports what is), which holds no other copy:
+// a group binds a subject once. A fired one-shot reminder leaves nothing
+// bound, only its batch. A pane's batch is dropped, as before: a sibling
+// pane may hold a copy of it, which the worktree's best agent, likely that
+// sibling, would get twice. Called before the binder forgets the chat, so
+// that a flush in between does not drop the batch as closed.
+func (d *daemon) moveBatches(hostName string, listed func(id string) bool) {
+	if d.router == nil {
+		return
+	}
+	for id := range d.router.Queued() {
+		if host.HostOf(id) != hostName || listed(id) {
+			continue
+		}
+		if _, ok := d.group(id); !ok {
+			continue
+		}
+		if to, ok := d.parent(id); ok && listed(to) {
+			d.router.Move(id, to)
+			slog.Info("batch falls back", "from", id, "to", to)
+		}
+	}
+}
+
+// group is the group of workspace id, if its host groups workspaces.
+func (d *daemon) group(id string) (string, bool) {
+	g, ok := d.host(host.HostOf(id)).(host.Group)
+	if !ok {
+		return "", false
+	}
+	return g.Group(id)
+}
+
 // parent is the workspace that holds workspace id, if its host nests them.
 func (d *daemon) parent(id string) (string, bool) {
 	p, ok := d.host(host.HostOf(id)).(host.Parent)
@@ -710,6 +762,10 @@ func (d *daemon) Upsert(ws host.Workspace) {
 }
 
 func (d *daemon) Remove(hostName, id string) {
+	d.moveBatches(hostName, func(w string) bool {
+		_, ok := d.binder.Workspace(w)
+		return ok && w != id
+	})
 	d.binder.Remove(id)
 	d.fallBack(hostName)
 	d.sched.Prune(d.alive(hostName))
@@ -874,4 +930,12 @@ func (p printHost) Parent(id string) (string, bool) {
 		return "", false
 	}
 	return n.Parent(id)
+}
+
+func (p printHost) Group(id string) (string, bool) {
+	g, ok := p.Host.(host.Group)
+	if !ok {
+		return "", false
+	}
+	return g.Group(id)
 }

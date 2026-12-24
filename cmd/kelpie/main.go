@@ -527,7 +527,7 @@ func (c *RemindersCmd) Run(ctx context.Context, g *Globals) error {
 	workspace, _ := callerWorkspace(ctx, c.Workspace, loadExternalHosts(ctx, g))
 	n := 0
 	for _, r := range st.Reminders {
-		if c.All || workspace == "" || r.Workspace == workspace {
+		if c.All || workspace == "" || st.Owner(r.Workspace) == st.Owner(workspace) {
 			printReminder(r, true)
 			n++
 		}

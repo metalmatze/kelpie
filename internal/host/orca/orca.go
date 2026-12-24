@@ -36,9 +36,20 @@ import (
 // worktree is opened, and until then lists them as orphaned, with no pane.
 // So a watch whose pane is gone falls back to its worktree, its parent (see
 // Parent), and stays there when the pane comes back.
+//
+// A bot is a workspace of its own, "orca:bot:<botId>", and so is each of its
+// open chats, "orca:bot:<botId>/chat:<sessionId>". A bot's chats run in its
+// folder workspace (~/.orca/bots/<name>), but its Home Chat is closed and
+// replaced over time, and a watch or reminder a bot sets can be weeks out,
+// so it belongs to the bot, by the id that survives renames and Orca
+// restarts. It goes to the chat that set it while that chat is open, then
+// to the bot's Home Chat (see Parent), and ends only when the bot is gone
+// from this computer. The chats of a bot share its watches (see Group).
 const (
 	prefix     = "orca:"
 	panePrefix = prefix + "pane:"
+	botPrefix  = prefix + "bot:"
+	chatSep    = "/chat:"
 )
 
 // validPane reports whether key can name a pane workspace.
@@ -89,6 +100,9 @@ type Orca struct {
 	seen  map[string]bool
 	polls int
 	down  bool
+	// folderBots maps each local bot's folder workspace to the bot, as of
+	// the last poll, for Parent, which has no rows to look at.
+	folderBots map[string]string
 }
 
 // replaced is a worktree comment that kelpie's badge replaced.
@@ -131,6 +145,11 @@ func Caller() (string, bool) {
 	}
 	cwd, _ := os.Getwd()
 	if w, key, ok := callerWorktree(rows, session, cwd); ok {
+		if w.homeBot() != "" {
+			if id, ok := (&Orca{}).botChat(ctx, rows, w, session); ok {
+				return id, true
+			}
+		}
 		if validPane(key) {
 			return paneID(w.WorktreeID, key), true
 		}
@@ -189,6 +208,20 @@ type worktree struct {
 	IsArchived bool    `json:"isArchived"`
 	Comment    string  `json:"comment"`
 	Agents     []agent `json:"agents"`
+	// Bot names the bot of the row. Orca sets it on the bot's own folder,
+	// where BotHome is true, and also on worktrees the bot made for its
+	// workers, which keep their own watches; homeBot tells them apart.
+	Bot     string `json:"bot"`
+	BotHome bool   `json:"botHome"`
+}
+
+// homeBot is the name of the bot whose folder w is, or "" for any other
+// worktree, a bot's worker worktree included.
+func (w worktree) homeBot() string {
+	if w.BotHome {
+		return w.Bot
+	}
+	return ""
 }
 
 type agent struct {
@@ -329,8 +362,14 @@ func (o *Orca) workspaces(ctx context.Context) ([]host.Workspace, []worktree, er
 	if err != nil {
 		return nil, nil, err
 	}
-	var out []host.Workspace
+	out, folders, err := o.botWorkspaces(ctx, rows)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, w := range rows {
+		if _, ok := folders[w.WorktreeID]; ok {
+			continue // its bot and chats stand for it
+		}
 		named := slices.ContainsFunc(terms[w.WorktreeID], func(t terminal) bool { return t.AgentIdentity != nil })
 		ws := o.workspace(ctx, w, named)
 		out = append(out, ws)
@@ -460,7 +499,14 @@ func (o *Orca) poll(ctx context.Context, ev host.Events) {
 
 func (o *Orca) ready(rows []worktree, ev host.Events) {
 	now := map[string]host.AgentState{}
+	o.mu.Lock()
+	folders := o.folderBots
+	o.mu.Unlock()
 	for _, w := range rows {
+		if b, ok := folders[w.WorktreeID]; ok {
+			botStates(now, b, w)
+			continue
+		}
 		now[prefix+w.WorktreeID] = w.state()
 		for _, a := range w.Agents {
 			if validPane(a.PaneKey) {
@@ -504,6 +550,10 @@ func (o *Orca) row(ctx context.Context, ws host.Workspace) (worktree, error) {
 }
 
 func (o *Orca) State(ctx context.Context, ws host.Workspace) (host.AgentState, error) {
+	if bot, session, ok := parseBot(ws.ID); ok {
+		s, _, err := o.botState(ctx, bot, session)
+		return s, err
+	}
 	w, err := o.row(ctx, ws)
 	if err != nil {
 		return host.Unknown, err
@@ -515,9 +565,23 @@ func (o *Orca) State(ctx context.Context, ws host.Workspace) (host.AgentState, e
 // Parent is the worktree of a pane. A subject is bound to a worktree or to
 // its panes, never both; when the pane is gone, its watches and reminders
 // move to the worktree instead of ending; branch binding picks the
-// worktree. A worktree has none.
+// worktree. A worktree has none. A bot's chat is a child of the bot, which
+// delivers to its Home Chat, and so are the folder of a bot and the panes
+// in it, which bound watches before bots were workspaces.
 func (o *Orca) Parent(id string) (string, bool) {
+	if bot, session, ok := parseBot(id); ok {
+		if session == "" {
+			return "", false
+		}
+		return botID(bot), true
+	}
 	wt, key := parseID(id)
+	o.mu.Lock()
+	bot, ok := o.folderBots[wt]
+	o.mu.Unlock()
+	if ok {
+		return botID(bot), true
+	}
 	if key == "" {
 		return "", false
 	}
@@ -635,6 +699,9 @@ func pick(w worktree, terms []terminal) (target, error) {
 // idle probe instead. A pane waits only for its own agent's state; a
 // worktree for all of its agents.
 func (o *Orca) Deliver(ctx context.Context, ws host.Workspace, text string) error {
+	if bot, session, ok := parseBot(ws.ID); ok {
+		return o.deliverBot(ctx, bot, session, text)
+	}
 	w, err := o.row(ctx, ws)
 	if err != nil {
 		return err
@@ -716,16 +783,22 @@ func (o *Orca) prompt(ctx context.Context, s host.AgentState, session, text stri
 	if s != host.Idle {
 		return host.ErrBusy
 	}
+	return o.send(ctx, "orca_session_id:"+session, "status", text)
+}
+
+// send posts text to an Orca mailbox address. See prompt for which failures
+// may be retried.
+func (o *Orca) send(ctx context.Context, to, typ, text string) error {
 	var resp struct {
 		Message struct {
 			ID string `json:"id"`
 		} `json:"message"`
 	}
-	err := o.run(ctx, &resp, "orchestration", "send", "--from", "kelpie", "--to", "orca_session_id:"+session,
-		"--type", "status", "--subject", "kelpie", "--body", text, "--full")
+	err := o.run(ctx, &resp, "orchestration", "send", "--from", "kelpie", "--to", to,
+		"--type", typ, "--subject", "kelpie", "--body", text, "--full")
 	switch c := code(err); {
 	case err == nil:
-		slog.Debug("orca chat prompted", "session", session, "message", resp.Message.ID)
+		slog.Debug("orca chat prompted", "to", to, "message", resp.Message.ID)
 		return nil
 	case c == "session_caller_unknown", c == "no_active_sender_terminal", c == "consumer_fenced", errors.Is(err, errNotStarted):
 		return err
@@ -742,6 +815,9 @@ func (o *Orca) prompt(ctx context.Context, s host.AgentState, session, text stri
 func (o *Orca) Badge(ctx context.Context, ws host.Workspace, b host.Badge) error {
 	if !o.Comment {
 		return nil
+	}
+	if _, ok := Bot(ws.ID); ok {
+		return nil // a bot is no worktree: it has no card in the sidebar
 	}
 	o.mu.Lock()
 	if o.badges == nil {
@@ -944,6 +1020,9 @@ func (o *Orca) save() {
 func (o *Orca) Notify(ctx context.Context, n host.Notification) error {
 	if !n.NeedsYou || n.Workspace.Host != o.Name() {
 		return errors.ErrUnsupported
+	}
+	if _, ok := Bot(n.Workspace.ID); ok {
+		return errors.ErrUnsupported // no worktree card to mark unread
 	}
 	if err := o.run(ctx, nil, "worktree", "set", "--worktree", "id:"+worktreeOf(n.Workspace.ID), "--unread"); err != nil {
 		return err

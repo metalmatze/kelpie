@@ -378,6 +378,14 @@ const (
 
 func paneDaemon(t *testing.T) (*daemon, *paneHost) {
 	t.Helper()
+	ph := &paneHost{list: []host.Workspace{{Host: "orca", ID: paneWT, Path: "/src", Agent: true}, {Host: "orca", ID: paneA, Path: "/src"}}}
+	return hostDaemon(t, ph, ph.list), ph
+}
+
+// hostDaemon is a daemon with one host, h, which lists list, and a source
+// that watches rel:<id> subjects.
+func hostDaemon(t *testing.T, h host.Host, list []host.Workspace) *daemon {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	dir := t.TempDir()
@@ -385,10 +393,10 @@ func paneDaemon(t *testing.T) (*daemon, *paneHost) {
 	if err := os.WriteFile(page, []byte(`{"latest": "2026-11-01T00:00:00Z"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ph := &paneHost{list: []host.Workspace{{Host: "orca", ID: paneWT, Path: "/src", Agent: true}, {Host: "orca", ID: paneA, Path: "/src"}}}
 	st := state.NewMemory()
-	d := &daemon{ctx: ctx, runners: map[string]*runner{}, lastSeen: map[string]string{}, badges: map[core.Subject]string{}, shown: map[string]string{}, binder: bind.New(st, false), hosts: []host.Host{ph}}
+	d := &daemon{ctx: ctx, runners: map[string]*runner{}, lastSeen: map[string]string{}, badges: map[core.Subject]string{}, shown: map[string]string{}, binder: bind.New(st, false), hosts: []host.Host{h}}
 	d.binder.Parent = d.parent
+	d.binder.Group = d.group
 	var err error
 	if d.sched, err = schedule.New(filepath.Join(dir, "reminders.json"), 0, func(core.Reminder, time.Duration) {}); err != nil {
 		t.Fatal(err)
@@ -403,8 +411,8 @@ func paneDaemon(t *testing.T) (*daemon, *paneHost) {
 	if err := d.buildRunners([]config.Source{src}, st); err != nil {
 		t.Fatal(err)
 	}
-	d.Resync("orca", ph.list)
-	return d, ph
+	d.Resync("orca", list)
+	return d
 }
 
 func workspacesOf(d *daemon, s core.Subject) []string {
@@ -529,5 +537,156 @@ func TestWorkspaceUnlistedPaneUsesWorktree(t *testing.T) {
 	}
 	if _, err := d.workspace("orca:r::/nowhere"); err == nil {
 		t.Error("an unlisted worktree resolved")
+	}
+}
+
+// botHost groups an Orca bot and its chats, "orca:bot:<id>/chat:<s>", which
+// are children of the bot, "orca:bot:<id>".
+type botHost struct{ paneHost }
+
+func (*botHost) Parent(id string) (string, bool) {
+	bot, chat, ok := strings.Cut(id, "/chat:")
+	return bot, ok && chat != ""
+}
+
+func (*botHost) Group(id string) (string, bool) {
+	bot, _, _ := strings.Cut(id, "/chat:")
+	return bot, strings.HasPrefix(bot, "orca:bot:")
+}
+
+const (
+	bot   = "orca:bot:b1"
+	chat1 = bot + "/chat:s1"
+	chat2 = bot + "/chat:s2"
+)
+
+func botDaemon(t *testing.T) (*daemon, *botHost) {
+	t.Helper()
+	bh := &botHost{paneHost{list: []host.Workspace{{Host: "orca", ID: bot}, {Host: "orca", ID: chat1}, {Host: "orca", ID: chat2}}}}
+	return hostDaemon(t, bh, bh.list), bh
+}
+
+// A bot holds one watch of a subject: a watch from another of its chats
+// moves it there, keeping its start, instead of delivering twice.
+func TestWatchFromBotChatTakesOverSibling(t *testing.T) {
+	d, _ := botDaemon(t)
+	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	d.binder.Bind(core.Binding{Subject: "rel:acme", Workspace: chat1, Via: "explicit", Since: since})
+
+	resp, err := d.Watch(t.Context(), control.WatchRequest{Subject: "rel:acme", Workspace: chat2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := workspacesOf(d, "rel:acme"); !slices.Equal(got, []string{chat2}) {
+		t.Errorf("watch is on %v; want the chat that asked last alone", got)
+	}
+	if bd, _ := d.binder.Binding("rel:acme", chat2); !bd.Since.Equal(since) {
+		t.Errorf("binding since %v; want %v", bd.Since, since)
+	}
+	if len(resp.Others) != 0 {
+		t.Errorf("others = %v; want none", resp.Others)
+	}
+}
+
+// Any chat of a bot ends the bot's watch, wherever in the bot it is.
+func TestUnwatchFromAnyBotChat(t *testing.T) {
+	for _, holder := range []string{chat1, bot} {
+		d, _ := botDaemon(t)
+		d.binder.Bind(core.Binding{Subject: "rel:acme", Workspace: holder, Via: "explicit", Since: time.Now()})
+		if err := d.Unwatch(t.Context(), control.WatchRequest{Subject: "rel:acme", Workspace: chat2}); err != nil {
+			t.Fatalf("unwatch of %s's watch: %v", holder, err)
+		}
+		if got := workspacesOf(d, "rel:acme"); len(got) != 0 {
+			t.Errorf("watch is on %v; want it ended", got)
+		}
+	}
+}
+
+// The watches and reminders of a closed chat move to its bot, which keeps
+// them until the bot itself is gone.
+func TestResyncBotChatFallback(t *testing.T) {
+	d, bh := botDaemon(t)
+	d.binder.Bind(core.Binding{Subject: "rel:acme", Workspace: chat1, Via: "explicit", Since: time.Now()})
+	if _, err := d.sched.Add(core.Reminder{Workspace: chat1, Text: "look", Due: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	d.Resync("orca", bh.list[:1]) // both chats closed
+	if got := workspacesOf(d, "rel:acme"); !slices.Equal(got, []string{bot}) {
+		t.Fatalf("watch of the closed chat is on %v; want its bot", got)
+	}
+	if rs := d.sched.List(bot); len(rs) != 1 {
+		t.Errorf("reminders on the bot = %v; want the chat's", rs)
+	}
+	d.Resync("orca", nil) // the bot is removed
+	if got := workspacesOf(d, "rel:acme"); len(got) != 0 {
+		t.Errorf("watch is on %v; want it ended with the bot", got)
+	}
+	if rs := d.sched.List(""); len(rs) != 0 {
+		t.Errorf("reminders = %v; want them ended with the bot", rs)
+	}
+}
+
+// Status names the group of a bot's chats and of the bot, so kelpie
+// reminders from any of them lists the bot's reminders; a pane has none.
+func TestStatusGroups(t *testing.T) {
+	d, _ := botDaemon(t)
+	withRouter(d)
+	st := d.Status(t.Context())
+	for _, id := range []string{bot, chat1, chat2} {
+		if st.Owner(id) != bot {
+			t.Errorf("owner of %s = %s; want %s", id, st.Owner(id), bot)
+		}
+	}
+	p, _ := paneDaemon(t)
+	withRouter(p)
+	if st := p.Status(t.Context()); st.Owner(paneA) != paneA {
+		t.Errorf("owner of a pane = %s; want itself", st.Owner(paneA))
+	}
+}
+
+// withRouter gives d a router whose batches wait an hour, so they stay
+// queued for the test to look at.
+func withRouter(d *daemon) {
+	hour := config.Duration{Duration: time.Hour}
+	d.router = route.New(d.ctx, config.Delivery{Debounce: hour, UrgentDebounce: hour, Retry: hour, Prefix: "[kelpie]"}, route.NewRules(config.Rules{}, nil), d.binder, d.hosts)
+}
+
+// An update waiting for a bot chat that closes, like a fired one-shot
+// reminder that left nothing bound, moves to the bot; one waiting for a
+// closed pane is dropped, as before, since a sibling may hold its copy.
+func TestResyncMovesQueuedBatchOfBotChatOnly(t *testing.T) {
+	d, bh := botDaemon(t)
+	withRouter(d)
+	d.router.Route(core.Event{Subject: "reminder:r1", Kind: "reminder.due", Workspace: chat1, Summary: "look"})
+	d.Resync("orca", []host.Workspace{bh.list[0], bh.list[2]}) // chat1 closed
+	if q := d.router.Queued(); q[bot] != 1 || q[chat1] != 0 {
+		t.Errorf("queued = %v; want the batch under the bot", q)
+	}
+
+	p, ph := paneDaemon(t)
+	withRouter(p)
+	p.router.Route(core.Event{Subject: "reminder:r1", Kind: "reminder.due", Workspace: paneA, Summary: "look"})
+	p.Resync("orca", ph.list[:1]) // the pane closed
+	if q := p.router.Queued(); q[paneWT] != 0 {
+		t.Errorf("queued = %v; want the pane's batch not moved to the worktree", q)
+	}
+}
+
+// A watch from a chat takes over the bot's own watch of the subject, and
+// one from the bot takes over a chat's: a bot holds one.
+func TestWatchBotAndChatTakeOver(t *testing.T) {
+	d, _ := botDaemon(t)
+	d.binder.Bind(core.Binding{Subject: "rel:acme", Workspace: bot, Via: "explicit", Since: time.Now()})
+	if _, err := d.Watch(t.Context(), control.WatchRequest{Subject: "rel:acme", Workspace: chat1}); err != nil {
+		t.Fatal(err)
+	}
+	if got := workspacesOf(d, "rel:acme"); !slices.Equal(got, []string{chat1}) {
+		t.Errorf("watch is on %v; want the chat", got)
+	}
+	if _, err := d.Watch(t.Context(), control.WatchRequest{Subject: "rel:acme", Workspace: bot}); err != nil {
+		t.Fatal(err)
+	}
+	if got := workspacesOf(d, "rel:acme"); !slices.Equal(got, []string{bot}) {
+		t.Errorf("watch is on %v; want the bot, which asked last", got)
 	}
 }

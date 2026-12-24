@@ -185,3 +185,109 @@ func TestRenderProviderBranchBinding(t *testing.T) {
 		t.Errorf("got:\n%s\nwant a line %q", got, want)
 	}
 }
+
+// A batch waiting for a workspace that is gone goes to the workspace that
+// took over its watches, like an Orca bot whose chat closed, instead of
+// being dropped as closed.
+func TestMoveQueuedBatch(t *testing.T) {
+	r, h, _ := setup(t)
+	e := ev("reminder.due", "", false)
+	e.Workspace = "w1:p1"
+	r.Route(e)
+	r.binder.SetWorkspaces("fake", []host.Workspace{{Host: "fake", ID: "w2:p1"}})
+	r.Move("w1:p1", "w2:p1")
+	wait(t, h)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !slices.Equal(h.to, []string{"w2:p1"}) {
+		t.Errorf("delivered to %v; want w2:p1", h.to)
+	}
+	if q := r.Queued(); len(q) != 0 {
+		t.Errorf("still queued: %v", q)
+	}
+}
+
+// gateHost holds its first delivery until release is closed, then fails it
+// as busy; later deliveries succeed.
+type gateHost struct {
+	fakeHost
+	started, release chan struct{}
+	once             sync.Once
+}
+
+func (g *gateHost) Deliver(ctx context.Context, ws host.Workspace, text string) error {
+	first := false
+	g.once.Do(func() { first = true })
+	if first {
+		close(g.started)
+		<-g.release
+		return host.ErrBusy
+	}
+	return g.fakeHost.Deliver(ctx, ws, text)
+}
+
+// A batch whose delivery is under way when its workspace goes, and fails,
+// follows the batch to the workspace Move gave it to, instead of crashing
+// on the moved queue or retrying the gone workspace.
+func TestMoveDuringFlush(t *testing.T) {
+	st := state.NewMemory()
+	b := bind.New(st, false)
+	b.SetWorkspaces("fake", []host.Workspace{{Host: "fake", ID: "w1:p1"}})
+	g := &gateHost{fakeHost: fakeHost{got: make(chan struct{}, 10)}, started: make(chan struct{}), release: make(chan struct{})}
+	d := config.Delivery{
+		Debounce:       config.Duration{Duration: 200 * time.Millisecond},
+		UrgentDebounce: config.Duration{Duration: 20 * time.Millisecond},
+		Retry:          config.Duration{Duration: 50 * time.Millisecond},
+		Prefix:         "[kelpie]",
+	}
+	r := New(t.Context(), d, NewRules(config.Rules{}, nil), b, []host.Host{g})
+	e := ev("reminder.due", "", true)
+	e.Workspace = "w1:p1"
+	r.Route(e)
+	select {
+	case <-g.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no delivery started")
+	}
+	b.SetWorkspaces("fake", []host.Workspace{{Host: "fake", ID: "w2:p1"}})
+	r.Move("w1:p1", "w2:p1")
+	close(g.release)
+	wait(t, &g.fakeHost)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !slices.Equal(g.to, []string{"w2:p1"}) {
+		t.Errorf("delivered to %v; want w2:p1", g.to)
+	}
+}
+
+// An event routed to a workspace after Move gave its batch away, while the
+// workspace is gone, follows the batch; once the workspace is back, its
+// events stay with it.
+func TestMovedQueueAfterwards(t *testing.T) {
+	r, h, _ := setup(t)
+	r.binder.SetWorkspaces("fake", []host.Workspace{{Host: "fake", ID: "w2:p1"}})
+	e := ev("reminder.due", "", true)
+	e.Workspace = "w1:p1"
+	r.mu.Lock()
+	q := r.queue("w1:p1")
+	q.movedTo = "w2:p1"
+	q.items = append(q.items, item{ev: e})
+	r.mu.Unlock()
+	r.flush("w1:p1") // the workspace is gone: the item follows the batch
+	wait(t, h)
+	h.mu.Lock()
+	to := slices.Clone(h.to)
+	h.mu.Unlock()
+	if !slices.Equal(to, []string{"w2:p1"}) {
+		t.Fatalf("delivered to %v; want w2:p1", to)
+	}
+
+	r.binder.SetWorkspaces("fake", []host.Workspace{{Host: "fake", ID: "w1:p1"}, {Host: "fake", ID: "w2:p1"}})
+	r.Route(e) // the workspace is back
+	wait(t, h)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !slices.Equal(h.to, []string{"w2:p1", "w1:p1"}) {
+		t.Errorf("delivered to %v; want the second delivery to w1:p1", h.to)
+	}
+}

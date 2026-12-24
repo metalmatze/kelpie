@@ -130,6 +130,15 @@ type Parent interface {
 	Parent(id string) (string, bool)
 }
 
+// Group is an optional Host method for hosts whose workspaces share their
+// watches, like the chats of an Orca bot, which act as one agent. It names
+// the group of workspace id, the same for every member. A group holds one
+// binding of a subject: a watch from one member moves it there, and an
+// unwatch from any member ends it.
+type Group interface {
+	Group(id string) (string, bool)
+}
+
 type Notification struct {
 	Title, Body string
 	// Workspace is the one the notification is about, so a host can point
